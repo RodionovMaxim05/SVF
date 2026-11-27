@@ -154,21 +154,23 @@ public:
             "GrB_Matrix_new");
 
         parenToVec = {
-            {TermKind::OpenBracket, std::vector<GrB_Matrix>(callMaxFunInd)},
-            {TermKind::CloseBracket, std::vector<GrB_Matrix>(callMaxFunInd)},
-            {TermKind::OpenParenthesis, std::vector<GrB_Matrix>(gepMaxInd)},
-            {TermKind::CloseParenthesis, std::vector<GrB_Matrix>(gepMaxInd)},
+            {TermKind::OpenParenthesis, std::vector<GrB_Matrix>(callMaxFunInd)},
+            {TermKind::CloseParenthesis,
+             std::vector<GrB_Matrix>(callMaxFunInd)},
+            {TermKind::OpenBracket, std::vector<GrB_Matrix>(gepMaxInd)},
+            {TermKind::CloseBracket, std::vector<GrB_Matrix>(gepMaxInd)},
         };
 
         for (unsigned i = 0; i < callMaxFunInd; ++i)
         {
-            std::unordered_set brackets{TermKind::OpenBracket,
-                                        TermKind::CloseBracket};
-            for (auto bracketKind : brackets)
+            std::unordered_set parenthesis{TermKind::OpenParenthesis,
+                                           TermKind::CloseParenthesis};
+            for (auto parenthesisKind : parenthesis)
             {
-                TermToMatrix[bracketKind].push_back(GrBMatrixOwner{
-                    &parenToVec[bracketKind][i], GrB_Matrix_free});
-                GrB_Matrix* curTermMatrix = TermToMatrix[bracketKind][i].get();
+                TermToMatrix[parenthesisKind].push_back(GrBMatrixOwner{
+                    &parenToVec[parenthesisKind][i], GrB_Matrix_free});
+                GrB_Matrix* curTermMatrix =
+                    TermToMatrix[parenthesisKind][i].get();
                 checkResult(
                     GrB_Matrix_new(curTermMatrix, GrB_BOOL, nodeNum, nodeNum),
                     "GrB_Matrix_new");
@@ -177,14 +179,13 @@ public:
 
         for (unsigned i = 0; i < gepMaxInd; ++i)
         {
-            std::unordered_set parenthesis{TermKind::OpenParenthesis,
-                                           TermKind::CloseParenthesis};
-            for (auto parentesisKind : parenthesis)
+            std::unordered_set brackets{TermKind::OpenBracket,
+                                        TermKind::CloseBracket};
+            for (auto bracketKind : brackets)
             {
-                TermToMatrix[parentesisKind].push_back(GrBMatrixOwner{
-                    &parenToVec[parentesisKind][i], GrB_Matrix_free});
-                GrB_Matrix* curTermMatrix =
-                    TermToMatrix[parentesisKind][i].get();
+                TermToMatrix[bracketKind].push_back(GrBMatrixOwner{
+                    &parenToVec[bracketKind][i], GrB_Matrix_free});
+                GrB_Matrix* curTermMatrix = TermToMatrix[bracketKind][i].get();
                 checkResult(
                     GrB_Matrix_new(curTermMatrix, GrB_BOOL, nodeNum, nodeNum),
                     "GrB_Matrix_new");
@@ -252,9 +253,15 @@ public:
                 //           << " originally: " << LAGraphToSVFNodes[srcId]
                 //           << " and " << LAGraphToSVFNodes[dstId] << "\n";
                 GrB_Matrix* curTermMatrix =
-                    TermToMatrix[TermKind::OpenBracket][attribute].get();
+                    TermToMatrix[TermKind::OpenParenthesis][attribute].get();
                 checkResult(GrB_Matrix_setElement_BOOL(*curTermMatrix, true,
                                                        srcId, dstId),
+                            "GrB_Matrix_setElement_BOOL");
+
+                GrB_Matrix* callBarTermMatrix =
+                    TermToMatrix[TermKind::CloseParenthesis][attribute].get();
+                checkResult(GrB_Matrix_setElement_BOOL(*callBarTermMatrix, true,
+                                                       dstId, srcId),
                             "GrB_Matrix_setElement_BOOL");
             }
             else if (edgeKind == retKind_)
@@ -264,9 +271,15 @@ public:
                 //           << " originally: " << LAGraphToSVFNodes[srcId]
                 //           << " and " << LAGraphToSVFNodes[dstId] << "\n";
                 GrB_Matrix* curTermMatrix =
-                    TermToMatrix[TermKind::CloseBracket][attribute].get();
+                    TermToMatrix[TermKind::CloseParenthesis][attribute].get();
                 checkResult(GrB_Matrix_setElement_BOOL(*curTermMatrix, true,
                                                        srcId, dstId),
+                            "GrB_Matrix_setElement_BOOL");
+
+                GrB_Matrix* retBarTermMatrix =
+                    TermToMatrix[TermKind::OpenParenthesis][attribute].get();
+                checkResult(GrB_Matrix_setElement_BOOL(*retBarTermMatrix, true,
+                                                       dstId, srcId),
                             "GrB_Matrix_setElement_BOOL");
             }
             else if (edgeKind == gepKind_ || edgeKind == gepBarKind_)
@@ -277,13 +290,14 @@ public:
                 //           << " originally: " << LAGraphToSVFNodes[srcId]
                 //           << " and " << LAGraphToSVFNodes[dstId]
                 //           << " with value " << attribute << "\n";
+
                 GrB_Matrix* gepTermMatrix =
-                    TermToMatrix[TermKind::OpenParenthesis][attribute].get();
+                    TermToMatrix[TermKind::OpenBracket][attribute].get();
                 checkResult(GrB_Matrix_setElement_BOOL(*gepTermMatrix, true,
                                                        srcId, dstId),
                             "GrB_Matrix_setElement_BOOL");
                 GrB_Matrix* gepBarTermMatrix =
-                    TermToMatrix[TermKind::CloseParenthesis][attribute].get();
+                    TermToMatrix[TermKind::CloseBracket][attribute].get();
                 checkResult(GrB_Matrix_setElement_BOOL(*gepBarTermMatrix, true,
                                                        dstId, srcId),
                             "GrB_Matrix_setElement_BOOL");
@@ -303,11 +317,11 @@ public:
         input.n = LAGraphToSVFNodes.size();
         input.normal = *NormalMatrix.get();
 
-        input.n_bra = callMaxFunInd;
+        input.n_bra = gepMaxInd;
         input.open_bra = parenToVec[TermKind::OpenBracket].data();
         input.close_bra = parenToVec[TermKind::CloseBracket].data();
 
-        input.n_par = gepMaxInd;
+        input.n_par = callMaxFunInd;
         input.open_par = parenToVec[TermKind::OpenParenthesis].data();
         input.close_par = parenToVec[TermKind::CloseParenthesis].data();
         checkResult(idr_get_over_approx(Output.get(), &input, IDR_DEFAULT, NULL,
