@@ -92,11 +92,7 @@ void CFLStat::printAliasStats(const SVFIR* pag)
             if (edge->getEdgeKind() != graph->getStartKind() || src == dst ||
                 !pag->hasGNode(src) || !pag->hasGNode(dst))
                 continue;
-            auto* srcNode = pag->getGNode(src);
-            auto* dstNode = pag->getGNode(dst);
-            if (srcNode->getFunction() == nullptr ||
-                srcNode->getFunction() != dstNode->getFunction())
-                continue;
+
             pairs.emplace(std::min(src, dst), std::max(src, dst));
         }
     SVFUtil::outs() << "Non trivial aliases: " << pairs.size() << "\n";

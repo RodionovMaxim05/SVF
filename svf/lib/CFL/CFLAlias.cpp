@@ -339,12 +339,14 @@ void CFLAlias::solve()
 
 void MTXAlias::initializeSolver()
 {
-    solver = new MTXSolver(graph, grammar);
+    solver = new MTXSolver(graph, grammar,
+                           Options::CFLGraph().empty() ? svfir : nullptr);
 }
 
 void AdvMTXAlias::initializeSolver()
 {
-    solver = new AdvMTXSolver(graph, grammar);
+    solver = new AdvMTXSolver(graph, grammar,
+                              Options::CFLGraph().empty() ? svfir : nullptr);
 }
 
 void POCRAlias::initializeSolver()

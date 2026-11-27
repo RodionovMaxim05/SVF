@@ -5,6 +5,7 @@
 #include "CFL/CFGrammar.h"
 #include "CFL/CFLDyckBase.h"
 #include "Graphs/CFLGraph.h"
+#include "SVFIR/SVFIR.h"
 #include "cfl_idr.h"
 
 namespace SVF
@@ -13,9 +14,10 @@ namespace SVF
 class CFLInterDyckSolver : public CFLDyckBase
 {
 public:
-    CFLInterDyckSolver(CFLGraph* graph, CFGrammar* grammar)
+    CFLInterDyckSolver(CFLGraph* graph, CFGrammar* grammar,
+                       const SVFIR* pag = nullptr)
         : CFLDyckBase(graph, grammar), NormalMatrix{nullptr, nullptr},
-          Output{nullptr, nullptr}
+          Output{nullptr, nullptr}, pag_(pag)
     {
         callKind_ = grammar_->strToKind("call");
         retKind_ = grammar_->strToKind("ret");
@@ -307,6 +309,88 @@ public:
                 assert(false && "unreachable");
             }
         }
+
+        if (pag_ != nullptr && callMaxFunInd > 0)
+        {
+            int addrKind = grammar_->strToKind("addr");
+            std::unordered_set<int> globalLAGraphNodes;
+
+            for (const auto& [svfNodeId, laNodeId] : SVFToLAGraphNodes)
+            {
+                if (!pag_->hasGNode(svfNodeId))
+                    continue;
+
+                const PAGNode* pagNode = pag_->getGNode(svfNodeId);
+
+                // Check whether the node is a global/static/constant object,
+                // or a field (GepObjVar) of such an object
+                const BaseObjVar* baseObj = nullptr;
+                if (const auto* bObj = SVFUtil::dyn_cast<BaseObjVar>(pagNode))
+                {
+                    baseObj = bObj;
+                }
+                else if (const auto* gObj =
+                             SVFUtil::dyn_cast<GepObjVar>(pagNode))
+                {
+                    baseObj = gObj->getBaseObj();
+                }
+
+                bool isGlobalOrConstObj = baseObj &&
+                                          !SVFUtil::isa<StackObjVar>(baseObj) &&
+                                          !SVFUtil::isa<HeapObjVar>(baseObj);
+
+                if (isGlobalOrConstObj)
+                {
+                    // Add the ObjVar itself
+                    globalLAGraphNodes.insert(laNodeId);
+
+                    // Looking for related ValVar entities that include an Addr
+                    // edge originating from this object
+                    if (graph_->hasGNode(svfNodeId))
+                    {
+                        CFLNode* cflObjNode = graph_->getGNode(svfNodeId);
+                        for (const CFLEdge* outEdge : cflObjNode->getOutEdges())
+                        {
+                            if (outEdge->getEdgeKindWithMask() == addrKind)
+                            {
+                                auto it =
+                                    SVFToLAGraphNodes.find(outEdge->getDstID());
+                                if (it != SVFToLAGraphNodes.end())
+                                {
+                                    globalLAGraphNodes.insert(it->second);
+                                }
+                            }
+                        }
+                    }
+                }
+                // In case the address of a global variable is represented
+                // via GlobalValVar
+                else if (SVFUtil::isa<GlobalValVar>(pagNode))
+                {
+                    globalLAGraphNodes.insert(laNodeId);
+                }
+            }
+
+            // Hang loops OpenParenthesis[i](u, u) and CloseParenthesis[i](u,u)
+            // for all i in [0, callMaxFunInd)
+            for (unsigned i = 0; i < callMaxFunInd; ++i)
+            {
+                GrB_Matrix* openParMat =
+                    TermToMatrix[TermKind::OpenParenthesis][i].get();
+                GrB_Matrix* closeParMat =
+                    TermToMatrix[TermKind::CloseParenthesis][i].get();
+
+                for (int u : globalLAGraphNodes)
+                {
+                    checkResult(
+                        GrB_Matrix_setElement_BOOL(*openParMat, true, u, u),
+                        "GrB_Matrix_setElement_BOOL");
+                    checkResult(
+                        GrB_Matrix_setElement_BOOL(*closeParMat, true, u, u),
+                        "GrB_Matrix_setElement_BOOL");
+                }
+            }
+        }
     }
 
     void solve() override
@@ -332,6 +416,7 @@ public:
     }
 
 private:
+    const SVFIR* pag_ = nullptr;
     std::unordered_set<int> copyKinds_;
     std::unordered_set<int> bracketKinds;
     int callKind_;

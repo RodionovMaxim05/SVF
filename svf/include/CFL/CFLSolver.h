@@ -137,7 +137,8 @@ protected:
 };
 
 static std::unique_ptr<CFLDyckBase> getDyckSolver(CFLGraph* graph,
-                                                  CFGrammar* grammar)
+                                                  CFGrammar* grammar,
+                                                  const SVFIR* pag = nullptr)
 {
     bool call = Options::CFLCallSensitivity();
     bool interleaved = Options::CFLInterleavedCallSensitivity();
@@ -165,7 +166,7 @@ static std::unique_ptr<CFLDyckBase> getDyckSolver(CFLGraph* graph,
     {
         requireTerminal("gep");
         requireTerminal("gepbar");
-        return std::make_unique<CFLInterDyckSolver>(graph, grammar);
+        return std::make_unique<CFLInterDyckSolver>(graph, grammar, pag);
     }
     return std::make_unique<CFLDyckSolver>(graph, grammar, terminals.at("call"),
                                            terminals.at("ret"));
@@ -173,14 +174,15 @@ static std::unique_ptr<CFLDyckBase> getDyckSolver(CFLGraph* graph,
 
 struct MTXSolver : public CFLSolver
 {
-    MTXSolver(CFLGraph* _graph, CFGrammar* _grammar)
+    MTXSolver(CFLGraph* _graph, CFGrammar* _grammar,
+              const SVFIR* _pag = nullptr)
         : CFLSolver(_graph, _grammar)
     {
         LAGraph_Init(nullptr);
         setupNonTermMaps();
         setupTermMaps();
         convertGrammarToLAGraphRules();
-        dyckSolver = getDyckSolver(_graph, _grammar);
+        dyckSolver = getDyckSolver(_graph, _grammar, _pag);
     }
     std::vector<LAGraph_rule_WCNF> rules;
     std::unordered_map<GrammarBase::Symbol, GrammarBase::Productions,
@@ -360,7 +362,8 @@ struct AdvMTXSolver : public CFLSolver
         EmptyOptimization | FormatOptimization | LazyOptimization |
         BlockOptimization;
 
-    AdvMTXSolver(CFLGraph* _graph, CFGrammar* _grammar)
+    AdvMTXSolver(CFLGraph* _graph, CFGrammar* _grammar,
+                 const SVFIR* _pag = nullptr)
         : CFLSolver(_graph, _grammar)
     {
         normalCheckIndices();
@@ -368,7 +371,7 @@ struct AdvMTXSolver : public CFLSolver
         setupGraphNodesMaps();
         setupRules();
         LAGraphRules = initRules();
-        dyckSolver = getDyckSolver(_graph, _grammar);
+        dyckSolver = getDyckSolver(_graph, _grammar, _pag);
     }
 
     [[noreturn]] void rejectIndexedGrammar(const std::string& reason,
