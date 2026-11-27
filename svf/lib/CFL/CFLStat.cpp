@@ -1,4 +1,4 @@
-//===- CFLStat.cpp -- Statistics of CFL Reachability's analysis------------------//
+//===- CFLStat.cpp -- Statistics of CFL Reachability's analysis---------------//
 //
 //                     SVF: Static Value-Flow Analysis
 //
@@ -27,8 +27,8 @@
  *      Author: Pei Xu
  */
 
-#include "CFL/CFLAlias.h"
 #include "CFL/CFLStat.h"
+#include "CFL/CFLAlias.h"
 #include "CFL/CFLVF.h"
 #include <set>
 
@@ -39,7 +39,7 @@ using namespace std;
 /*!
  * Constructor
  */
-CFLStat::CFLStat(CFLBase* p): PTAStat(p),pta(p)
+CFLStat::CFLStat(CFLBase* p) : PTAStat(p), pta(p)
 {
     startClk();
 }
@@ -47,7 +47,7 @@ CFLStat::CFLStat(CFLBase* p): PTAStat(p),pta(p)
 /*!
  * Collect CFLGraph information
  */
-void  CFLStat::CFLGraphStat()
+void CFLStat::CFLGraphStat()
 {
     pta->countSumEdges();
     CFLGraph* CFLGraph = pta->getCFLGraph();
@@ -104,7 +104,8 @@ void CFLStat::printAliasStats(const SVFIR* pag)
 
 void CFLStat::performStat()
 {
-    assert((SVFUtil::isa<CFLAlias, CFLVF>(pta)) && "not an CFLAlias pass!! what else??");
+    assert((SVFUtil::isa<CFLAlias, CFLVF>(pta)) &&
+           "not an CFLAlias pass!! what else??");
     endClk();
 
     // Grammar stat
@@ -119,4 +120,3 @@ void CFLStat::performStat()
     // Stat about Call graph and General stat
     PTAStat::performStat();
 }
-

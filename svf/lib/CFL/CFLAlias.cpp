@@ -36,12 +36,15 @@ using namespace SVFUtil;
 
 /*!
  * On the fly call graph construction
- * callsites is candidate indirect callsites need to be analyzed based on points-to results
- * newEdges is the new indirect call edges discovered
+ * callsites is candidate indirect callsites need to be analyzed based on
+ * points-to results newEdges is the new indirect call edges discovered
  */
-void CFLAlias::onTheFlyCallGraphSolve(const CallSiteToFunPtrMap& callsites, CallEdgeMap& newEdges)
+void CFLAlias::onTheFlyCallGraphSolve(const CallSiteToFunPtrMap& callsites,
+                                      CallEdgeMap& newEdges)
 {
-    for(CallSiteToFunPtrMap::const_iterator iter = callsites.begin(), eiter = callsites.end(); iter!=eiter; ++iter)
+    for (CallSiteToFunPtrMap::const_iterator iter = callsites.begin(),
+                                             eiter = callsites.end();
+         iter != eiter; ++iter)
     {
         const CallICFGNode* cs = iter->first;
 
@@ -54,7 +57,7 @@ void CFLAlias::onTheFlyCallGraphSolve(const CallSiteToFunPtrMap& callsites, Call
             resolveCPPIndCalls(cs, getCFLPts(vtblId), newEdges);
         }
         else
-            resolveIndCalls(iter->first,getCFLPts(iter->second),newEdges);
+            resolveIndCalls(iter->first, getCFLPts(iter->second), newEdges);
     }
 }
 
@@ -62,16 +65,19 @@ void CFLAlias::onTheFlyCallGraphSolve(const CallSiteToFunPtrMap& callsites, Call
  * Connect formal and actual parameters for indirect callsites
  */
 
-void CFLAlias::connectCaller2CalleeParams(const CallICFGNode* cs, const FunObjVar* F)
+void CFLAlias::connectCaller2CalleeParams(const CallICFGNode* cs,
+                                          const FunObjVar* F)
 {
     assert(F);
 
-    DBOUT(DAndersen, outs() << "connect parameters from indirect callsite " << cs->toString() << " to callee " << *F << "\n");
+    DBOUT(DAndersen, outs() << "connect parameters from indirect callsite "
+                            << cs->toString() << " to callee " << *F << "\n");
 
     const CallICFGNode* callBlockNode = cs;
     const RetICFGNode* retBlockNode = cs->getRetICFGNode();
 
-    if(SVFUtil::isHeapAllocExtFunViaRet(F) && svfir->callsiteHasRet(retBlockNode))
+    if (SVFUtil::isHeapAllocExtFunViaRet(F) &&
+        svfir->callsiteHasRet(retBlockNode))
     {
         heapAllocatorViaIndCall(cs);
     }
@@ -96,48 +102,53 @@ void CFLAlias::connectCaller2CalleeParams(const CallICFGNode* cs, const FunObjVa
     {
 
         // connect actual and formal param
-        const SVFIR::ValVarList& csArgList = svfir->getCallSiteArgsList(callBlockNode);
+        const SVFIR::ValVarList& csArgList =
+            svfir->getCallSiteArgsList(callBlockNode);
         const SVFIR::ValVarList& funArgList = svfir->getFunArgsList(F);
-        //Go through the fixed parameters.
+        // Go through the fixed parameters.
         DBOUT(DPAGBuild, outs() << "      args:");
-        SVFIR::ValVarList::const_iterator funArgIt = funArgList.begin(), funArgEit = funArgList.end();
-        SVFIR::ValVarList::const_iterator csArgIt  = csArgList.begin(), csArgEit = csArgList.end();
+        SVFIR::ValVarList::const_iterator funArgIt = funArgList.begin(),
+                                          funArgEit = funArgList.end();
+        SVFIR::ValVarList::const_iterator csArgIt = csArgList.begin(),
+                                          csArgEit = csArgList.end();
         for (; funArgIt != funArgEit; ++csArgIt, ++funArgIt)
         {
-            //Some programs (e.g. Linux kernel) leave unneeded parameters empty.
-            if (csArgIt  == csArgEit)
+            // Some programs (e.g. Linux kernel) leave unneeded parameters
+            // empty.
+            if (csArgIt == csArgEit)
             {
                 DBOUT(DAndersen, outs() << " !! not enough args\n");
                 break;
             }
-            const PAGNode *cs_arg = *csArgIt ;
-            const PAGNode *fun_arg = *funArgIt;
+            const PAGNode* cs_arg = *csArgIt;
+            const PAGNode* fun_arg = *funArgIt;
 
             if (cs_arg->isPointer() && fun_arg->isPointer())
             {
-                DBOUT(DAndersen, outs() << "process actual parm  " << cs_arg->toString() << " \n");
+                DBOUT(DAndersen, outs() << "process actual parm  "
+                                        << cs_arg->toString() << " \n");
                 NodeID srcAA = cs_arg->getId();
                 NodeID dstFA = fun_arg->getId();
                 addCopyEdge(srcAA, dstFA);
             }
         }
 
-        //Any remaining actual args must be varargs.
+        // Any remaining actual args must be varargs.
         if (F->isVarArg())
         {
             NodeID vaF = svfir->getVarargNode(F);
             DBOUT(DPAGBuild, outs() << "\n      varargs:");
             for (; csArgIt != csArgEit; ++csArgIt)
             {
-                const PAGNode *cs_arg = *csArgIt;
+                const PAGNode* cs_arg = *csArgIt;
                 if (cs_arg->isPointer())
                 {
                     NodeID vnAA = cs_arg->getId();
-                    addCopyEdge(vnAA,vaF);
+                    addCopyEdge(vnAA, vaF);
                 }
             }
         }
-        if(csArgIt != csArgEit)
+        if (csArgIt != csArgEit)
         {
             writeWrnMsg("too many args to non-vararg func.");
             writeWrnMsg("(" + cs->getSourceLoc() + ")");
@@ -152,7 +163,7 @@ void CFLAlias::heapAllocatorViaIndCall(const CallICFGNode* cs)
     const PAGNode* cs_return = svfir->getCallSiteRet(retBlockNode);
     NodeID srcret;
     CallSite2DummyValPN::const_iterator it = callsite2DummyValPN.find(cs);
-    if(it != callsite2DummyValPN.end())
+    if (it != callsite2DummyValPN.end())
     {
         srcret = it->second;
     }
@@ -160,7 +171,7 @@ void CFLAlias::heapAllocatorViaIndCall(const CallICFGNode* cs)
     {
         NodeID valNode = svfir->addDummyValNode();
         NodeID objNode = svfir->addDummyObjNode(cs->getType());
-        callsite2DummyValPN.insert(std::make_pair(cs,valNode));
+        callsite2DummyValPN.insert(std::make_pair(cs, valNode));
         graph->addCFLNode(valNode, new CFLNode(valNode));
         graph->addCFLNode(objNode, new CFLNode(objNode));
         srcret = valNode;
@@ -176,12 +187,15 @@ void CFLAlias::heapAllocatorViaIndCall(const CallICFGNode* cs)
 bool CFLAlias::updateCallGraph(const CallSiteToFunPtrMap& callsites)
 {
     CallEdgeMap newEdges;
-    onTheFlyCallGraphSolve(callsites,newEdges);
-    for(CallEdgeMap::iterator it = newEdges.begin(), eit = newEdges.end(); it!=eit; ++it )
+    onTheFlyCallGraphSolve(callsites, newEdges);
+    for (CallEdgeMap::iterator it = newEdges.begin(), eit = newEdges.end();
+         it != eit; ++it)
     {
-        for(FunctionSet::iterator cit = it->second.begin(), ecit = it->second.end(); cit!=ecit; ++cit)
+        for (FunctionSet::iterator cit = it->second.begin(),
+                                   ecit = it->second.end();
+             cit != ecit; ++cit)
         {
-            connectCaller2CalleeParams(it->first,*cit);
+            connectCaller2CalleeParams(it->first, *cit);
         }
     }
 
@@ -243,7 +257,6 @@ void CFLAlias::finalize()
     if (Options::CFLGraph().empty())
         PointerAnalysis::finalize();
 }
-
 
 void CFLAlias::solve()
 {

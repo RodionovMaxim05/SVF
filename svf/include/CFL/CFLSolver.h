@@ -1,4 +1,4 @@
-//===----- CFLSolver.h -- Context-free language reachability solver--------------//
+//===----- CFLSolver.h -- Context-free language reachability solver-----------//
 //
 //                     SVF: Static Value-Flow Analysis
 //
@@ -31,13 +31,12 @@
 #define INCLUDE_CFL_CFLSolver_H_
 
 #include "CFL/CFGrammar.h"
-#include "Util/GeneralType.h"
-#include "Util/WorkList.h"
 #include "CFL/CFLDyckSolver.h"
 #include "CFL/CFLInterDyckSolver.h"
 #include "GraphBLAS.h"
 #include "Graphs/CFLGraph.h"
 #include "LAGraphX.h"
+#include "Util/GeneralType.h"
 #include "Util/Options.h"
 #include "Util/SVFUtil.h"
 #include "Util/WorkList.h"
@@ -62,7 +61,8 @@ public:
 
     static double numOfChecks;
 
-    CFLSolver(CFLGraph* _graph, CFGrammar* _grammar): graph(_graph), grammar(_grammar)
+    CFLSolver(CFLGraph* _graph, CFGrammar* _grammar)
+        : graph(_graph), grammar(_grammar)
     {
     }
 
@@ -143,7 +143,8 @@ static std::unique_ptr<CFLDyckBase> getDyckSolver(CFLGraph* graph,
     bool interleaved = Options::CFLInterleavedCallSensitivity();
     if (call && interleaved)
     {
-        SVFUtil::errs() << "Select only one CFL sensitivity mode: call or IDR\n";
+        SVFUtil::errs()
+            << "Select only one CFL sensitivity mode: call or IDR\n";
         std::abort();
     }
     if (!call && !interleaved)
@@ -166,8 +167,8 @@ static std::unique_ptr<CFLDyckBase> getDyckSolver(CFLGraph* graph,
         requireTerminal("gepbar");
         return std::make_unique<CFLInterDyckSolver>(graph, grammar);
     }
-    return std::make_unique<CFLDyckSolver>(
-        graph, grammar, terminals.at("call"), terminals.at("ret"));
+    return std::make_unique<CFLDyckSolver>(graph, grammar, terminals.at("call"),
+                                           terminals.at("ret"));
 }
 
 struct MTXSolver : public CFLSolver
@@ -661,8 +662,8 @@ struct AdvMTXSolver : public CFLSolver
             auto srcId = SVFToLAGraphNodes.at(edgeIt->getSrcID());
             auto dstId = SVFToLAGraphNodes.at(edgeIt->getDstID());
             GrB_Matrix* curTermMatrix = adjMatrices[edgeKind].get();
-            auto result = GrB_Matrix_setElement_BOOL(
-                *curTermMatrix, true, srcId, dstId);
+            auto result =
+                GrB_Matrix_setElement_BOOL(*curTermMatrix, true, srcId, dstId);
             checkLAGraphResult(result, "GrB_Matrix_setElement_BOOL", "");
         }
     }
@@ -863,10 +864,9 @@ struct AdvMTXSolver : public CFLSolver
             Options::AdvancedMTXOptimizations();
         if ((configuredOptimizations & ~u32_t(AllOptimizations)) != 0)
         {
-            SVFUtil::errs()
-                << "Invalid -adv-mtx-optimizations mask: "
-                << configuredOptimizations
-                << "; supported bits are 1, 2, 4, and 8\n";
+            SVFUtil::errs() << "Invalid -adv-mtx-optimizations mask: "
+                            << configuredOptimizations
+                            << "; supported bits are 1, 2, 4, and 8\n";
             std::abort();
         }
 
@@ -933,15 +933,17 @@ private:
 class POCRSolver : public CFLSolver
 {
 public:
-    typedef std::map<const Label, NodeBS> TypeMap;                  // Label with SparseBitVector of NodeID
-    typedef std::unordered_map<NodeID, TypeMap> DataMap;            // Each Node has a TypeMap
-    typedef typename DataMap::iterator iterator;                    // iterator for each node
+    typedef std::map<const Label, NodeBS>
+        TypeMap; // Label with SparseBitVector of NodeID
+    typedef std::unordered_map<NodeID, TypeMap>
+        DataMap;                                 // Each Node has a TypeMap
+    typedef typename DataMap::iterator iterator; // iterator for each node
     typedef typename DataMap::const_iterator const_iterator;
 
 protected:
-    DataMap succMap;                                                // succ map for nodes contains Label: Edgeset
-    DataMap predMap;                                                // pred map for nodes contains Label: edgeset
-    const NodeBS emptyData;                                         // ??
+    DataMap succMap;        // succ map for nodes contains Label: Edgeset
+    DataMap predMap;        // pred map for nodes contains Label: edgeset
+    const NodeBS emptyData; // ??
     NodeBS diff;
     // union/add data
     //@{
@@ -959,18 +961,19 @@ protected:
     {
         if (data.empty())
             return false;
-        return predMap[key][ty] |= data;                            // union of sparsebitvector (add to LHS)
+        return predMap[key][ty] |=
+               data; // union of sparsebitvector (add to LHS)
     }
 
     inline bool addSuccs(const NodeID key, const NodeBS& data, const Label ty)
     {
         if (data.empty())
             return false;
-        return succMap[key][ty] |= data;                            // // union of sparsebitvector (add to LHS)
+        return succMap[key][ty] |=
+               data; // // union of sparsebitvector (add to LHS)
     }
     //@}
 public:
-
     virtual void clear()
     {
         succMap.clear();
@@ -1036,12 +1039,13 @@ public:
     }
 
     /// add edges and return the set of added edges (dst) for src
-    inline NodeBS addEdges(const NodeID src, const NodeBS& dstData, const Label ty)
+    inline NodeBS addEdges(const NodeID src, const NodeBS& dstData,
+                           const Label ty)
     {
         NodeBS newDsts;
         if (addSuccs(src, dstData, ty))
         {
-            for (const NodeID datum: dstData)
+            for (const NodeID datum : dstData)
                 if (addPred(datum, src, ty))
                     newDsts.set(datum);
         }
@@ -1049,12 +1053,13 @@ public:
     }
 
     /// add edges and return the set of added edges (src) for dst
-    inline NodeBS addEdges(const NodeBS& srcData, const NodeID dst, const Label ty)
+    inline NodeBS addEdges(const NodeBS& srcData, const NodeID dst,
+                           const Label ty)
     {
         NodeBS newSrcs;
         if (addPreds(dst, srcData, ty))
         {
-            for (const NodeID datum: srcData)
+            for (const NodeID datum : srcData)
                 if (addSucc(datum, dst, ty))
                     newSrcs.set(datum);
         }
@@ -1083,14 +1088,13 @@ public:
     }
     //@}
 
-    POCRSolver(CFLGraph* _graph, CFGrammar* _grammar) : CFLSolver(_graph, _grammar)
+    POCRSolver(CFLGraph* _graph, CFGrammar* _grammar)
+        : CFLSolver(_graph, _grammar)
     {
         buildCFLData();
     }
     /// Destructor
-    virtual ~POCRSolver()
-    {
-    }
+    virtual ~POCRSolver() {}
 
     /// Process CFLEdge
     virtual void processCFLEdge(const CFLEdge* Y_edge);
@@ -1105,25 +1109,23 @@ public:
  * The implementation is based on
  * Yuxiang Lei, Yulei Sui, Shuo Ding, and Qirun Zhang.
  * Taming Transitive Redundancy for Context-Free Language Reachability.
- * ACM SIGPLAN Conference on Object-Oriented Programming, Systems, Languages, and Applications
+ * ACM SIGPLAN Conference on Object-Oriented Programming, Systems, Languages,
+ * and Applications
  */
 /// Solver Utilize Hybrid Representation of Graph
 class POCRHybridSolver : public POCRSolver
 {
-//Hybrid
-//{@
+    // Hybrid
+    //{@
 public:
     struct TreeNode
     {
         NodeID id;
         std::unordered_set<TreeNode*> children;
 
-        TreeNode(NodeID nId) : id(nId)
-        {}
+        TreeNode(NodeID nId) : id(nId) {}
 
-        ~TreeNode()
-        {
-        }
+        ~TreeNode() {}
 
         inline bool operator==(const TreeNode& rhs) const
         {
@@ -1137,7 +1139,8 @@ public:
     };
 
 public:
-    Map<NodeID, std::unordered_map<NodeID, TreeNode*>> indMap;   // indMap[v][u] points to node v in tree(u)
+    Map<NodeID, std::unordered_map<NodeID, TreeNode*>>
+        indMap; // indMap[v][u] points to node v in tree(u)
 
     bool hasInd_h(NodeID src, NodeID dst);
 
@@ -1159,17 +1162,18 @@ public:
     void addArc_h(NodeID src, NodeID dst);
 
     void meld_h(NodeID x, TreeNode* uNode, TreeNode* vNode);
-//@}
+    //@}
 public:
-    POCRHybridSolver(CFLGraph* _graph, CFGrammar* _grammar) : POCRSolver(_graph, _grammar)
+    POCRHybridSolver(CFLGraph* _graph, CFGrammar* _grammar)
+        : POCRSolver(_graph, _grammar)
     {
     }
     /// Destructor
     virtual ~POCRHybridSolver()
     {
-        for (auto iter1: indMap)
+        for (auto iter1 : indMap)
         {
-            for (auto iter2: iter1.second)
+            for (auto iter2 : iter1.second)
             {
                 delete iter2.second;
                 iter2.second = NULL;
@@ -1186,6 +1190,6 @@ public:
     void addArc(NodeID src, NodeID dst);
     void meld(NodeID x, TreeNode* uNode, TreeNode* vNode);
 };
-}
+} // namespace SVF
 
 #endif /* INCLUDE_CFL_CFLSolver_H_*/
