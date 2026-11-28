@@ -408,7 +408,7 @@ public:
         input.n_par = callMaxFunInd;
         input.open_par = parenToVec[TermKind::OpenParenthesis].data();
         input.close_par = parenToVec[TermKind::CloseParenthesis].data();
-        checkResult(idr_get_over_approx(Output.get(), &input, IDR_DEFAULT, NULL,
+        checkResult(idr_get_over_approx(Output.get(), &input, IDR_ALIAS, NULL,
                                         false, false),
                     "idr_get_over_approx");
         convertResults(OutputHolder);
