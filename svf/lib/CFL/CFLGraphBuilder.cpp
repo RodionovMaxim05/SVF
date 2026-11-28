@@ -276,8 +276,7 @@ CFLGraph* CFLGraphBuilder::buildFromJson(std::string fileName, GrammarBase *gram
     return cflGraph;
 }
 
-int getCallerId(ConstraintEdge* edge,
-                std::unordered_map<int, int>& callerIdRenumbering)
+CFGrammar::Attribute CFLGraphBuilder::getCallerId(ConstraintEdge* edge)
 {
     int callerId = 0;
     switch (edge->getEdgeKind())
@@ -308,7 +307,6 @@ CFLGraph* AliasCFLGraphBuilder::buildBigraph(ConstraintGraph* graph,
     cflGraph = new CFLGraph(startKind);
 
     buildlabelToKindMap(grammar);
-    std::unordered_map<int, int> callerIdRenumbering;
     for (auto it = graph->begin(); it != graph->end(); it++)
     {
         CFLNode* node = new CFLNode((*it).first);
@@ -336,8 +334,7 @@ CFLGraph* AliasCFLGraphBuilder::buildBigraph(ConstraintGraph* graph,
             }
             else if (CallCGEdge::classof(edge) || RetCGEdge::classof(edge))
             {
-                CFGrammar::Attribute attr =
-                    getCallerId(edge, callerIdRenumbering);
+                CFGrammar::Attribute attr = getCallerId(edge);
 
                 addAttribute(edgeLabel, attr);
 
@@ -364,7 +361,6 @@ CFLGraph* AliasCFLGraphBuilder::buildBiPEGgraph(ConstraintGraph *graph, Kind sta
 {
     cflGraph = new CFLGraph(startKind);
 
-    std::unordered_map<int, int> callerIdRenumbering;
     buildlabelToKindMap(grammar);
     for(auto it = graph->begin(); it!= graph->end(); it++)
     {
@@ -451,7 +447,7 @@ CFLGraph* AliasCFLGraphBuilder::buildBiPEGgraph(ConstraintGraph *graph, Kind sta
 
                 std::string label = kindToLabelMap[edge->getEdgeKind()];
 
-                int callerId = getCallerId(edge, callerIdRenumbering);
+                int callerId = getCallerId(edge);
                 // std::cout << "Adding " << edgeKind << " label " << label
                 //           << " id " << callerId << std::endl;
 

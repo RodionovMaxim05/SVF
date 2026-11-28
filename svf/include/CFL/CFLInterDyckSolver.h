@@ -203,7 +203,7 @@ public:
             if (edgeKind == callKind_ || edgeKind == retKind_)
             {
                 callOrRetEdges[srcId].insert(dstId);
-                callOrRetEdges[srcId].insert(srcId);
+                // callOrRetEdges[srcId].insert(srcId);
             }
         }
 

@@ -108,6 +108,7 @@ protected:
     GrammarBase* grammarBase;
     CFGrammar* grammar;
     CFLSolver* solver;
+    size_t nextCallerContextId = 0;
 };
 
 } // End namespace SVF

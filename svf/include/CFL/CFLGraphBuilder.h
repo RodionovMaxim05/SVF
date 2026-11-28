@@ -63,8 +63,12 @@ protected:
     /// Map to maintain attributes associated with each kind
     Map<CFGrammar::Kind,  Set<CFGrammar::Attribute>> kindToAttrsMap;
 
+    std::unordered_map<int, int> callerIdRenumbering;
+
     Kind current;
     CFLGraph *cflGraph;
+
+    CFGrammar::Attribute getCallerId(ConstraintEdge* edge);
 
     /// Method to add an attribute to a specific kind
     void addAttribute(CFGrammar::Kind kind, CFGrammar::Attribute attribute);
@@ -85,6 +89,11 @@ protected:
     CFLGraph *buildFromJson(std::string filename, GrammarBase *grammar, BuildDirection direction = BuildDirection::plain);
 
 public:
+    size_t getNextCallerContextId() const
+    {
+        return callerIdRenumbering.size();
+    }
+
     /// Method to build a CFL graph by copying nodes and edges from any graph
     /// inherited from GenericGraph
     template<class N, class E>

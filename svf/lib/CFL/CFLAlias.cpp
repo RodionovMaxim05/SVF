@@ -61,6 +61,57 @@ void CFLAlias::onTheFlyCallGraphSolve(const CallSiteToFunPtrMap& callsites,
     }
 }
 
+CFGrammar::Attribute CFLAlias::getOrCreateIndCallContext(const CallICFGNode* cs)
+{
+    assert(Options::CFLInterleavedCallSensitivity());
+    auto it = indCallContextMap.find(cs);
+    if (it != indCallContextMap.end())
+        return it->second;
+
+    assert(nextCallerContextId <= 0xFFFF &&
+           "Call context attribute exceeds 16-bit CFGrammar::Attribute limit");
+    CFGrammar::Attribute attr =
+        static_cast<CFGrammar::Attribute>(nextCallerContextId++);
+    indCallContextMap.emplace(cs, attr);
+
+    CFGrammar::Kind callKind = grammar->strToKind("call");
+    CFGrammar::Kind retKind = grammar->strToKind("ret");
+    grammar->insertAttribute(callKind, attr);
+    grammar->insertAttribute(retKind, attr);
+
+    return attr;
+}
+
+void CFLAlias::addIndCallEdge(NodeID src, NodeID dst, CFGrammar::Attribute attr)
+{
+    assert(Options::CFLInterleavedCallSensitivity());
+    CFGrammar::Kind callKind = grammar->strToKind("call");
+    CFGrammar::Kind attrCallKind = CFGrammar::getAttributedKind(attr, callKind);
+
+    CFLNode* srcNode = graph->getGNode(src);
+    CFLNode* dstNode = graph->getGNode(dst);
+    if (graph->hasEdge(srcNode, dstNode, attrCallKind) != nullptr)
+        return;
+
+    if (const CFLEdge* edge = graph->addCFLEdge(srcNode, dstNode, attrCallKind))
+        solver->pushIntoWorklist(edge);
+}
+
+void CFLAlias::addIndRetEdge(NodeID src, NodeID dst, CFGrammar::Attribute attr)
+{
+    assert(Options::CFLInterleavedCallSensitivity());
+    CFGrammar::Kind retKind = grammar->strToKind("ret");
+    CFGrammar::Kind attrRetKind = CFGrammar::getAttributedKind(attr, retKind);
+
+    CFLNode* srcNode = graph->getGNode(src);
+    CFLNode* dstNode = graph->getGNode(dst);
+    if (graph->hasEdge(srcNode, dstNode, attrRetKind) != nullptr)
+        return;
+
+    if (const CFLEdge* edge = graph->addCFLEdge(srcNode, dstNode, attrRetKind))
+        solver->pushIntoWorklist(edge);
+}
+
 /*!
  * Connect formal and actual parameters for indirect callsites
  */
@@ -75,6 +126,10 @@ void CFLAlias::connectCaller2CalleeParams(const CallICFGNode* cs,
 
     const CallICFGNode* callBlockNode = cs;
     const RetICFGNode* retBlockNode = cs->getRetICFGNode();
+
+    const bool useIDRCallContext = Options::CFLInterleavedCallSensitivity();
+    CFGrammar::Attribute callCtx =
+        useIDRCallContext ? getOrCreateIndCallContext(cs) : 0;
 
     if (SVFUtil::isHeapAllocExtFunViaRet(F) &&
         svfir->callsiteHasRet(retBlockNode))
@@ -91,6 +146,8 @@ void CFLAlias::connectCaller2CalleeParams(const CallICFGNode* cs,
             NodeID dstrec = cs_return->getId();
             NodeID srcret = fun_return->getId();
             addCopyEdge(srcret, dstrec);
+            if (useIDRCallContext)
+                addIndRetEdge(srcret, dstrec, callCtx);
         }
         else
         {
@@ -130,6 +187,8 @@ void CFLAlias::connectCaller2CalleeParams(const CallICFGNode* cs,
                 NodeID srcAA = cs_arg->getId();
                 NodeID dstFA = fun_arg->getId();
                 addCopyEdge(srcAA, dstFA);
+                if (useIDRCallContext)
+                    addIndCallEdge(srcAA, dstFA, callCtx);
             }
         }
 
@@ -145,6 +204,8 @@ void CFLAlias::connectCaller2CalleeParams(const CallICFGNode* cs,
                 {
                     NodeID vnAA = cs_arg->getId();
                     addCopyEdge(vnAA, vaF);
+                    if (useIDRCallContext)
+                        addIndCallEdge(vnAA, vaF, callCtx);
                 }
             }
         }

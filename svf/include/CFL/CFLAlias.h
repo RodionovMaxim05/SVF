@@ -142,6 +142,12 @@ public:
 
 private:
     CallSite2DummyValPN callsite2DummyValPN;        ///< Map an instruction to a dummy obj which created at an indirect callsite, which invokes a heap allocator
+
+    std::unordered_map<const CallICFGNode*, CFGrammar::Attribute> indCallContextMap;
+
+    CFGrammar::Attribute getOrCreateIndCallContext(const CallICFGNode* cs);
+    void addIndCallEdge(NodeID src, NodeID dst, CFGrammar::Attribute attr);
+    void addIndRetEdge(NodeID src, NodeID dst, CFGrammar::Attribute attr);
 };
 
 class MTXAlias : public CFLAlias

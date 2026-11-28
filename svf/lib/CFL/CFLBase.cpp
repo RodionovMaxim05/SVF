@@ -111,6 +111,8 @@ void CFLBase::buildCFLGraph()
     // Check CFL Graph and Grammar are accordance with grammar
     CFLGramGraphChecker cflChecker = CFLGramGraphChecker();
     cflChecker.check(grammarBase, &cflGraphBuilder, graph);
+    if (Options::CFLInterleavedCallSensitivity())
+        nextCallerContextId = cflGraphBuilder.getNextCallerContextId();
 
     // Get time of build graph
     double end = stat->getClk(true);
@@ -124,6 +126,15 @@ void CFLBase::normalizeCFLGrammar()
 
     CFGNormalizer normalizer = CFGNormalizer();
     grammar = normalizer.normalize(grammarBase);
+
+    if (Options::CFLInterleavedCallSensitivity())
+    {
+        for (const auto& [kind, attrs] : grammarBase->getKindToAttrsMap())
+        {
+            for (auto attr : attrs)
+                grammar->insertAttribute(kind, attr);
+        }
+    }
 
     // Get time of normalize grammar
     double end = stat->getClk(true);
