@@ -81,6 +81,9 @@ public:
     /// Start solving
     virtual void solve();
 
+    /// Run Dyck context-sensitive filtering
+    virtual void solveDyck() {}
+
     /// Return CFL Graph
     inline const CFLGraph* getGraph() const
     {
@@ -128,6 +131,14 @@ protected:
             SVFUtil::errs() << ": " << message;
         SVFUtil::errs() << '\n';
         std::abort();
+    }
+
+    void removeCFLEdge(CFLEdge* edge)
+    {
+        const_cast<CFLGraph::CFLEdgeSet&>(graph->getCFLEdges()).erase(edge);
+        edge->getSrcNode()->removeOutgoingEdge(edge);
+        edge->getDstNode()->removeIncomingEdge(edge);
+        delete edge;
     }
 
     CFLGraph* graph;
@@ -292,11 +303,6 @@ struct MTXSolver : public CFLSolver
         for (auto& output : outputs)
             outputOwners.emplace_back(&output, &GrB_Matrix_free);
         auto end_init = std::chrono::high_resolution_clock::now();
-        if (dyckSolver)
-        {
-            dyckSolver->setup(SVFToLAGraphNodes, LAGraphToSVFNodes);
-            dyckSolver->solve();
-        }
 
         if (Options::CFLAliasMeasureAlgorithmRuntime())
         {
@@ -344,6 +350,30 @@ struct MTXSolver : public CFLSolver
                             .count();
             std::cout << "MTX: for copy back time passed: " << diff << " ms"
                       << std::endl;
+        }
+    }
+
+    void solveDyck() override
+    {
+        if (!dyckSolver)
+            return;
+
+        dyckSolver->setup(SVFToLAGraphNodes, LAGraphToSVFNodes);
+        dyckSolver->solve();
+
+        auto startKind = grammar->getStartKind();
+        std::vector<CFLEdge*> edgesToRemove;
+        for (CFLEdge* edge : graph->getCFLEdges())
+        {
+            if (edge->getEdgeKind() == startKind &&
+                !dyckSolver->isAccessible(edge->getSrcID(), edge->getDstID()))
+            {
+                edgesToRemove.push_back(edge);
+            }
+        }
+        for (CFLEdge* edge : edgesToRemove)
+        {
+            removeCFLEdge(edge);
         }
     }
 };
@@ -812,21 +842,15 @@ struct AdvMTXSolver : public CFLSolver
         auto vals = std::make_unique<bool[]>(nonZeroElems);
         GrB_Matrix_extractTuples_BOOL(rowIndices.data(), colIndices.data(),
                                       vals.get(), &nonZeroElems, matrix);
-        bool useDyckSolverResult =
-            dyckSolver != nullptr && label.kind == grammar->getStartKind();
         for (size_t i = 0; i < nonZeroElems; ++i)
         {
             if (!vals[i])
                 continue;
             auto srcId = LAGraphToSVFNodes[rowIndices[i]];
             auto dstId = LAGraphToSVFNodes[colIndices[i]];
-            if (useDyckSolverResult && !dyckSolver->isAccessible(srcId, dstId))
-                continue;
 
-            auto* SrcNode =
-                graph->getGNode(LAGraphToSVFNodes.at(rowIndices[i]));
-            auto* DstNode =
-                graph->getGNode(LAGraphToSVFNodes.at(colIndices[i]));
+            auto* SrcNode = graph->getGNode(srcId);
+            auto* DstNode = graph->getGNode(dstId);
             graph->addCFLEdge(SrcNode, DstNode, label);
         }
     }
@@ -856,11 +880,6 @@ struct AdvMTXSolver : public CFLSolver
         outputOwners.reserve(outputs.size());
         for (auto& output : outputs)
             outputOwners.emplace_back(&output, &GrB_Matrix_free);
-        if (dyckSolver)
-        {
-            dyckSolver->setup(SVFToLAGraphNodes, LAGraphToSVFNodes);
-            dyckSolver->solve();
-        }
 
         auto begin_first = std::chrono::high_resolution_clock::now();
         const u32_t configuredOptimizations =
@@ -898,6 +917,30 @@ struct AdvMTXSolver : public CFLSolver
         else
         {
             convertResultsFromLAGraph(outputs);
+        }
+    }
+
+    void solveDyck() override
+    {
+        if (!dyckSolver)
+            return;
+
+        dyckSolver->setup(SVFToLAGraphNodes, LAGraphToSVFNodes);
+        dyckSolver->solve();
+
+        auto startKind = grammar->getStartKind();
+        std::vector<CFLEdge*> edgesToRemove;
+        for (CFLEdge* edge : graph->getCFLEdges())
+        {
+            if (edge->getEdgeKind() == startKind &&
+                !dyckSolver->isAccessible(edge->getSrcID(), edge->getDstID()))
+            {
+                edgesToRemove.push_back(edge);
+            }
+        }
+        for (CFLEdge* edge : edgesToRemove)
+        {
+            removeCFLEdge(edge);
         }
     }
 

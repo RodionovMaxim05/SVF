@@ -394,6 +394,8 @@ void CFLAlias::solve()
         }
     } // Only cflgraph built from bc could reanalyze by update call graph
 
+    solver->solveDyck();
+
     double end = stat->getClk(true);
     timeOfSolving += (end - start) / TIMEINTERVAL;
 }
