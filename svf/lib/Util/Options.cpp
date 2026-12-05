@@ -760,6 +760,12 @@ const Option<bool> Options::POCRHybrid(
     false
 );
 
+const Option<bool> Options::IDRAlias(
+    "idr-alias",
+    "When explicit to true, CFL alias analysis will use interleaved Dyck reachability solver",
+    false
+);
+
 const Option<bool> Options::Customized(
     "customized",
     "When explicit to true, user can use any grammar file.",

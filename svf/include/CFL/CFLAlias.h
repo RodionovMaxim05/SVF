@@ -164,6 +164,17 @@ public:
     /// Initialize POCRHybrid Solver
     virtual void initializeSolver();
 };
+
+class IDRAlias : public CFLAlias
+{
+public:
+    IDRAlias(PAG* pag) : CFLAlias(pag)
+    {
+    }
+
+    void initializeSolver() override;
+};
+
 } // End namespace SVF
 
 #endif /* INCLUDE_CFL_CFLALIAS_H_*/

@@ -65,6 +65,24 @@ include(CMakePackageConfigHelpers)
 # Allow checking for IPO support by the used compiler
 include(CheckIPOSupported)
 
+include(FetchContent)
+
+FetchContent_Declare(LAGraph SOURCE_DIR "$ENV{HOME}/LAGraph")
+FetchContent_MakeAvailable(LAGraph)
+
+if(NOT TARGET GraphBLAS)
+    add_library(GraphBLAS INTERFACE IMPORTED GLOBAL)
+    if(TARGET GraphBLAS::GraphBLAS)
+        target_link_libraries(GraphBLAS INTERFACE GraphBLAS::GraphBLAS)
+    else()
+        target_include_directories(GraphBLAS INTERFACE ${GRAPHBLAS_INCLUDE_DIR})
+        target_link_libraries(GraphBLAS INTERFACE ${GRAPHBLAS_LIBRARIES})
+    endif()
+endif()
+
+FetchContent_Declare(cfl-idr-with-la SOURCE_DIR "$ENV{HOME}/cfl-idr-with-la")
+FetchContent_MakeAvailable(cfl-idr-with-la)
+
 # Since SVF builds into non-standard directories; symlink/copy compile commands into top-level directory
 if(WIN32
    OR MINGW

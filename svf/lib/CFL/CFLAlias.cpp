@@ -29,6 +29,7 @@
 
 #include "CFL/CFLAlias.h"
 #include "Util/SVFUtil.h"
+#include "CFL/CFLInterDyckSolver.h"
 
 using namespace SVF;
 using namespace SVFUtil;
@@ -254,4 +255,9 @@ void POCRAlias::initializeSolver()
 void POCRHybrid::initializeSolver()
 {
     solver = new POCRHybridSolver(graph, grammar);
+}
+
+void IDRAlias::initializeSolver()
+{
+    solver = new CFLInterDyckSolver(graph, grammar, pag);
 }

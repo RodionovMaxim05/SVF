@@ -68,6 +68,8 @@ int main(int argc, char ** argv)
         cfl = std::make_unique<POCRHybrid>(pag);
     else if (Options::POCRAlias())
         cfl = std::make_unique<POCRAlias>(pag);
+    else if (Options::IDRAlias())
+        cfl = std::make_unique<IDRAlias>(pag);
     else
         cfl = std::make_unique<CFLAlias>(pag); // if no svfg is specified, we use CFLAlias as the default one.
 
