@@ -30,6 +30,7 @@
 #include "CFL/CFLAlias.h"
 #include "Util/SVFUtil.h"
 #include "CFL/CFLInterDyckSolver.h"
+#include "CFL/CFLGraphBuilder.h"
 
 using namespace SVF;
 using namespace SVFUtil;
@@ -61,88 +62,22 @@ void CFLAlias::onTheFlyCallGraphSolve(const CallSiteToFunPtrMap& callsites, Call
 /*!
  * Connect formal and actual parameters for indirect callsites
  */
-
 void CFLAlias::connectCaller2CalleeParams(const CallICFGNode* cs, const FunObjVar* F)
 {
     assert(F);
 
     DBOUT(DAndersen, outs() << "connect parameters from indirect callsite " << cs->toString() << " to callee " << *F << "\n");
 
-    const CallICFGNode* callBlockNode = cs;
     const RetICFGNode* retBlockNode = cs->getRetICFGNode();
-
     if(SVFUtil::isHeapAllocExtFunViaRet(F) && pag->callsiteHasRet(retBlockNode))
     {
         heapAllocatorViaIndCall(cs);
     }
 
-    if (pag->funHasRet(F) && pag->callsiteHasRet(retBlockNode))
-    {
-        const PAGNode* cs_return = pag->getCallSiteRet(retBlockNode);
-        const PAGNode* fun_return = pag->getFunRet(F);
-        if (cs_return->isPointer() && fun_return->isPointer())
-        {
-            NodeID dstrec = cs_return->getId();
-            NodeID srcret = fun_return->getId();
-            addCopyEdge(srcret, dstrec);
-        }
-        else
-        {
-            DBOUT(DAndersen, outs() << "not a pointer ignored\n");
-        }
-    }
-
-    if (pag->hasCallSiteArgsMap(callBlockNode) && pag->hasFunArgsList(F))
-    {
-
-        // connect actual and formal param
-        const PAG::ValVarList& csArgList = pag->getCallSiteArgsList(callBlockNode);
-        const PAG::ValVarList& funArgList = pag->getFunArgsList(F);
-        //Go through the fixed parameters.
-        DBOUT(DPAGBuild, outs() << "      args:");
-        PAG::ValVarList::const_iterator funArgIt = funArgList.begin(), funArgEit = funArgList.end();
-        PAG::ValVarList::const_iterator csArgIt  = csArgList.begin(), csArgEit = csArgList.end();
-        for (; funArgIt != funArgEit; ++csArgIt, ++funArgIt)
-        {
-            //Some programs (e.g. Linux kernel) leave unneeded parameters empty.
-            if (csArgIt  == csArgEit)
-            {
-                DBOUT(DAndersen, outs() << " !! not enough args\n");
-                break;
-            }
-            const PAGNode *cs_arg = *csArgIt ;
-            const PAGNode *fun_arg = *funArgIt;
-
-            if (cs_arg->isPointer() && fun_arg->isPointer())
-            {
-                DBOUT(DAndersen, outs() << "process actual parm  " << cs_arg->toString() << " \n");
-                NodeID srcAA = cs_arg->getId();
-                NodeID dstFA = fun_arg->getId();
-                addCopyEdge(srcAA, dstFA);
-            }
-        }
-
-        //Any remaining actual args must be varargs.
-        if (F->isVarArg())
-        {
-            NodeID vaF = pag->getVarargNode(F);
-            DBOUT(DPAGBuild, outs() << "\n      varargs:");
-            for (; csArgIt != csArgEit; ++csArgIt)
-            {
-                const PAGNode *cs_arg = *csArgIt;
-                if (cs_arg->isPointer())
-                {
-                    NodeID vnAA = cs_arg->getId();
-                    addCopyEdge(vnAA,vaF);
-                }
-            }
-        }
-        if(csArgIt != csArgEit)
-        {
-            writeWrnMsg("too many args to non-vararg func.");
-            writeWrnMsg("(" + cs->getSourceLoc() + ")");
-        }
-    }
+    AliasCFLGraphBuilder::connectCallSiteParams(
+        pag, cs, F,
+        [this, cs](NodeID src, NodeID dst) { addIndCallEdge(src, dst, cs); },
+        [this, cs](NodeID src, NodeID dst) { addIndRetEdge(src, dst, cs); });
 }
 
 void CFLAlias::heapAllocatorViaIndCall(const CallICFGNode* cs)
@@ -260,4 +195,14 @@ void POCRHybrid::initializeSolver()
 void IDRAlias::initializeSolver()
 {
     solver = new CFLInterDyckSolver(graph, grammar, pag);
+}
+
+void IDRAlias::addIndCallEdge(NodeID src, NodeID dst, const CallICFGNode* cs)
+{
+    static_cast<CFLInterDyckSolver*>(solver)->addIndCallEdge(src, dst, cs);
+}
+
+void IDRAlias::addIndRetEdge(NodeID src, NodeID dst, const CallICFGNode* cs)
+{
+    static_cast<CFLInterDyckSolver*>(solver)->addIndRetEdge(src, dst, cs);
 }

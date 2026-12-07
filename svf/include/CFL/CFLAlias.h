@@ -136,9 +136,20 @@ public:
     virtual void onTheFlyCallGraphSolve(const CallSiteToFunPtrMap& callsites, CallEdgeMap& newEdges);
 
     /// Connect formal and actual parameters for indirect callsites
-    void connectCaller2CalleeParams(const CallICFGNode* cs, const FunObjVar* F);
+    virtual void connectCaller2CalleeParams(const CallICFGNode* cs, const FunObjVar* F);
 
     void heapAllocatorViaIndCall(const CallICFGNode* cs);
+
+protected:
+    virtual void addIndCallEdge(NodeID src, NodeID dst, const CallICFGNode*)
+    {
+        addCopyEdge(src, dst);
+    }
+
+    virtual void addIndRetEdge(NodeID src, NodeID dst, const CallICFGNode*)
+    {
+        addCopyEdge(src, dst);
+    }
 
 private:
     CallSite2DummyValPN callsite2DummyValPN;        ///< Map an instruction to a dummy obj which created at an indirect callsite, which invokes a heap allocator
@@ -172,7 +183,18 @@ public:
     {
     }
 
+    /// Initialize Interleaved Dyck Reachability Solver
     void initializeSolver() override;
+
+    /// Enable call-site context attributes on direct call/ret edges
+    bool isCallContextSensitive() const override
+    {
+        return true;
+    }
+
+protected:
+    void addIndCallEdge(NodeID src, NodeID dst, const CallICFGNode* cs) override;
+    void addIndRetEdge(NodeID src, NodeID dst, const CallICFGNode* cs) override;
 };
 
 } // End namespace SVF

@@ -34,6 +34,7 @@
 #include "Graphs/CFLGraph.h"
 #include "Graphs/SVFG.h"
 #include "Util/GeneralType.h"
+#include <functional>
 
 namespace SVF
 {
@@ -122,8 +123,22 @@ class AliasCFLGraphBuilder :
     public CFLGraphBuilder
 {
 public:
+    using EdgeCallback = std::function<void(NodeID, NodeID)>;
+
+    /// Connect formal and actual parameters and return values between caller and callee
+    static void connectCallSiteParams(PAG* pag, const CallICFGNode* cs,
+                                      const FunObjVar* F,
+                                      const EdgeCallback& onCallEdge,
+                                      const EdgeCallback& onRetEdge);
+
+    /// Enable or disable call-site context attributes for direct call/ret edges
+    void setCallContextSensitive(bool enable)
+    {
+        callContextSensitive = enable;
+    }
+
     /// Builds a bidirectional CFL graph by copying nodes and edges from a const graph that inherits from GenericGraph
-    CFLGraph* buildBigraph(ConstraintGraph *graph, Kind startKind, GrammarBase *grammar);
+    CFLGraph* buildBigraph(ConstraintGraph *graph, Kind startKind, GrammarBase *grammar, PAG* pag = nullptr);
 
     /// Builds a bidirectional CFL graph by copying nodes and edges from any graph that inherits from GenericGraph
     /// Transfers Load and Store to copy edge and address edge to construct PEG style CFLGraph
@@ -138,6 +153,11 @@ private:
 
     /// Adds bidirectional GEP edges with attributes
     void addBiGepCFLEdge(CFLGraph *cflGraph,  ConstraintNode* src, ConstraintNode* dst, CFGrammar::Attribute attri);
+
+    /// Add context-sensitive call/ret edges for all direct callsites in PAG
+    void addDirectCallContextEdges(PAG* pag);
+
+    bool callContextSensitive = false;
 };
 
 /// VFCFLGraphBuilder: a CFLGraphBuilder specialized for handling value-flow

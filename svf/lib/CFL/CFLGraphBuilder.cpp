@@ -276,7 +276,156 @@ CFLGraph* CFLGraphBuilder::buildFromJson(std::string fileName, GrammarBase *gram
     return cflGraph;
 }
 
-CFLGraph* AliasCFLGraphBuilder::buildBigraph(ConstraintGraph *graph, Kind startKind, GrammarBase *grammar)
+//// Connect formal and actual parameters and return values between caller and callee
+void AliasCFLGraphBuilder::connectCallSiteParams(PAG* pag,
+                                                 const CallICFGNode* cs,
+                                                 const FunObjVar* F,
+                                                 const EdgeCallback& onCallEdge,
+                                                 const EdgeCallback& onRetEdge)
+{
+    assert(pag && cs && F);
+
+    const CallICFGNode* callBlockNode = cs;
+    const RetICFGNode* retBlockNode = cs->getRetICFGNode();
+
+    if (pag->funHasRet(F) && pag->callsiteHasRet(retBlockNode))
+    {
+        const PAGNode* cs_return = pag->getCallSiteRet(retBlockNode);
+        const PAGNode* fun_return = pag->getFunRet(F);
+        if (cs_return->isPointer() && fun_return->isPointer())
+        {
+            NodeID dstrec = cs_return->getId();
+            NodeID srcret = fun_return->getId();
+            onRetEdge(srcret, dstrec);
+        }
+        else
+        {
+            DBOUT(DAndersen, SVFUtil::outs() << "not a pointer ignored\n");
+        }
+    }
+
+    if (pag->hasCallSiteArgsMap(callBlockNode) && pag->hasFunArgsList(F))
+    {
+        // connect actual and formal param
+        const PAG::ValVarList& csArgList = pag->getCallSiteArgsList(callBlockNode);
+        const PAG::ValVarList& funArgList = pag->getFunArgsList(F);
+        // Go through the fixed parameters.
+        DBOUT(DPAGBuild, SVFUtil::outs() << "      args:");
+        PAG::ValVarList::const_iterator funArgIt = funArgList.begin(),
+                                        funArgEit = funArgList.end();
+        PAG::ValVarList::const_iterator csArgIt = csArgList.begin(),
+                                        csArgEit = csArgList.end();
+        for (; funArgIt != funArgEit; ++csArgIt, ++funArgIt)
+        {
+            // Some programs (e.g. Linux kernel) leave unneeded parameters empty.
+            if (csArgIt == csArgEit)
+            {
+                DBOUT(DAndersen, SVFUtil::outs() << " !! not enough args\n");
+                break;
+            }
+            const PAGNode* cs_arg = *csArgIt;
+            const PAGNode* fun_arg = *funArgIt;
+
+            if (cs_arg->isPointer() && fun_arg->isPointer())
+            {
+                DBOUT(DAndersen, SVFUtil::outs() << "process actual parm  "
+                                                 << cs_arg->toString() << " \n");
+                NodeID srcAA = cs_arg->getId();
+                NodeID dstFA = fun_arg->getId();
+                onCallEdge(srcAA, dstFA);
+            }
+        }
+
+        // Any remaining actual args must be varargs.
+        if (F->isVarArg())
+        {
+            NodeID vaF = pag->getVarargNode(F);
+            DBOUT(DPAGBuild, SVFUtil::outs() << "\n      varargs:");
+            for (; csArgIt != csArgEit; ++csArgIt)
+            {
+                const PAGNode* cs_arg = *csArgIt;
+                if (cs_arg->isPointer())
+                {
+                    NodeID vnAA = cs_arg->getId();
+                    onCallEdge(vnAA, vaF);
+                }
+            }
+        }
+        if (csArgIt != csArgEit)
+        {
+            SVFUtil::writeWrnMsg("too many args to non-vararg func.");
+            SVFUtil::writeWrnMsg("(" + cs->getSourceLoc() + ")");
+        }
+    }
+}
+
+
+/// Add context-sensitive call/ret edges for all direct callsites in PAG
+void AliasCFLGraphBuilder::addDirectCallContextEdges(PAG* pag)
+{
+    if (pag == nullptr)
+        return;
+
+    auto callIt = labelToKindMap.find("call");
+    auto retIt = labelToKindMap.find("ret");
+    if (callIt == labelToKindMap.end() || retIt == labelToKindMap.end())
+        return;
+
+    Kind callKind = callIt->second;
+    Kind retKind = retIt->second;
+    auto callBarIt = labelToKindMap.find("callbar");
+    auto retBarIt = labelToKindMap.find("retbar");
+
+    CFGrammar::Attribute nextAttr = 0;
+
+    for (const auto& icfgIt : *pag->getICFG())
+    {
+        const auto* cs = SVFUtil::dyn_cast<CallICFGNode>(icfgIt.second);
+        if (cs == nullptr)
+            continue;
+
+        const FunObjVar* F = cs->getCalledFunction();
+        if (F == nullptr)
+            continue;
+
+        assert(nextAttr <= 0xFFFF &&
+               "Call context attribute exceeds 16-bit CFGrammar::Attribute limit");
+        CFGrammar::Attribute attr = nextAttr++;
+        bool addedAnyEdge = false;
+
+        auto addBiAttributedEdge = [&](NodeID src, NodeID dst, Kind fwdKind,
+                                       auto barIt)
+        {
+            if (!cflGraph->hasGNode(src) || !cflGraph->hasGNode(dst))
+                return;
+
+            cflGraph->addCFLEdge(cflGraph->getGNode(src), cflGraph->getGNode(dst),
+                                 CFGrammar::getAttributedKind(attr, fwdKind));
+            addAttribute(fwdKind, attr);
+
+            if (barIt != labelToKindMap.end())
+            {
+                Kind barKind = barIt->second;
+                cflGraph->addCFLEdge(cflGraph->getGNode(dst), cflGraph->getGNode(src),
+                                     CFGrammar::getAttributedKind(attr, barKind));
+                addAttribute(barKind, attr);
+            }
+            addedAnyEdge = true;
+        };
+
+        connectCallSiteParams(
+            pag, cs, F,
+            [&](NodeID src, NodeID dst)
+            { addBiAttributedEdge(src, dst, callKind, callBarIt); },
+            [&](NodeID src, NodeID dst)
+            { addBiAttributedEdge(src, dst, retKind, retBarIt); });
+
+        if (!addedAnyEdge)
+            --nextAttr;
+    }
+}
+
+CFLGraph* AliasCFLGraphBuilder::buildBigraph(ConstraintGraph *graph, Kind startKind, GrammarBase *grammar, PAG* pag)
 {
     cflGraph = new CFLGraph(startKind);
 
@@ -315,6 +464,10 @@ CFLGraph* AliasCFLGraphBuilder::buildBigraph(ConstraintGraph *graph, Kind startK
             }
         }
     }
+
+    if (callContextSensitive && pag != nullptr)
+        addDirectCallContextEdges(pag);
+
     return cflGraph;
 }
 
@@ -435,6 +588,10 @@ CFLGraph* AliasCFLGraphBuilder::buildBiPEGgraph(ConstraintGraph *graph, Kind sta
             }
         }
     }
+
+    if (callContextSensitive && pag != nullptr)
+        addDirectCallContextEdges(pag);
+
     return cflGraph;
 }
 

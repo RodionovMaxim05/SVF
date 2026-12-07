@@ -85,6 +85,12 @@ public:
     /// Perform analyze (main part of CFLR Analysis)
     virtual void analyze();
 
+    /// Return whether call/ret edges should carry call-site context attributes
+    virtual bool isCallContextSensitive() const
+    {
+        return false;
+    }
+
     /// Statistics
     //@{
     // Grammar

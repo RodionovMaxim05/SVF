@@ -32,7 +32,11 @@ public:
 
         const auto& terminals = grammar->getTerminals();
         callKind_ = terminals.count("call") ? grammar->strToKind("call") : -1;
+        callBarKind_ =
+            terminals.count("callbar") ? grammar->strToKind("callbar") : -1;
         retKind_ = terminals.count("ret") ? grammar->strToKind("ret") : -1;
+        retBarKind_ =
+            terminals.count("retbar") ? grammar->strToKind("retbar") : -1;
         gepKind_ = terminals.count("gep") ? grammar->strToKind("gep") : -1;
         gepBarKind_ =
             terminals.count("gepbar") ? grammar->strToKind("gepbar") : -1;
@@ -44,9 +48,9 @@ public:
         }
 
         static const std::unordered_set<std::string> normalTermNames = {
-            "load",       "loadbar",    "store",      "storebar",
-            "addr",       "addrbar",    "copy",       "copybar",
-            "vgep",       "vgepbar",    "variantgep", "variantgepbar",
+            "load", "loadbar", "store",      "storebar",
+            "addr", "addrbar", "copy",       "copybar",
+            "vgep", "vgepbar", "variantgep", "variantgepbar",
         };
 
         for (auto&& [termStr, termId] : terminals)
@@ -54,6 +58,22 @@ public:
             if (normalTermNames.count(termStr))
             {
                 copyKinds_.insert(termId);
+            }
+        }
+
+        // Initialize nextCallContextId_ past all existing direct call/ret
+        // attributes
+        for (const auto& edgeIt : graph->getCFLEdges())
+        {
+            auto edgeKind = edgeIt->getEdgeKindWithMask();
+            if ((callKind_ != -1 && edgeKind == callKind_) ||
+                (retKind_ != -1 && edgeKind == retKind_) ||
+                (callBarKind_ != -1 && edgeKind == callBarKind_) ||
+                (retBarKind_ != -1 && edgeKind == retBarKind_))
+            {
+                nextCallContextId_ = std::max<size_t>(
+                    nextCallContextId_,
+                    static_cast<size_t>(edgeIt->getEdgeAttri()) + 1);
             }
         }
     }
@@ -83,32 +103,87 @@ public:
         return !yetToBeSolved;
     }
 
+    /// Compute the maximum bracket and parenthesis indices from graph edges
     void setMaxInds()
     {
-        auto& kindToAttr = grammar->getKindToAttrsMap();
+        for (const auto& edgeIt : graph->getCFLEdges())
+        {
+            auto edgeKind = edgeIt->getEdgeKindWithMask();
+            auto attr = static_cast<size_t>(edgeIt->getEdgeAttri());
+            if ((callKind_ != -1 && edgeKind == callKind_) ||
+                (retKind_ != -1 && edgeKind == retKind_) ||
+                (callBarKind_ != -1 && edgeKind == callBarKind_) ||
+                (retBarKind_ != -1 && edgeKind == retBarKind_))
+            {
+                callMaxFunInd = std::max<size_t>(attr + 1, callMaxFunInd);
+            }
+            else if ((gepKind_ != -1 && edgeKind == gepKind_) ||
+                     (gepBarKind_ != -1 && edgeKind == gepBarKind_))
+            {
+                gepMaxInd = std::max<size_t>(attr + 1, gepMaxInd);
+            }
+        }
 
-        if (callKind_ != -1 && kindToAttr.count(callKind_))
-        {
-            auto& calls = kindToAttr.at(callKind_);
-            assert(!calls.empty());
-            callMaxFunInd = std::max<size_t>(
-                *std::max_element(calls.begin(), calls.end()) + 1,
-                callMaxFunInd);
-        }
-        if (retKind_ != -1 && kindToAttr.count(retKind_))
-        {
-            auto& rets = kindToAttr.at(retKind_);
-            assert(!rets.empty());
-            callMaxFunInd = std::max<size_t>(
-                *std::max_element(rets.begin(), rets.end()) + 1, callMaxFunInd);
-        }
+        callMaxFunInd = std::max<size_t>(callMaxFunInd, nextCallContextId_);
+    }
 
-        if (gepKind_ != -1 && kindToAttr.count(gepKind_))
-        {
-            auto& geps = kindToAttr.at(gepKind_);
-            assert(!geps.empty());
-            gepMaxInd = *std::max_element(geps.begin(), geps.end()) + 1;
-        }
+    /// Return an existing call context attribute for an indirect callsite, or
+    /// allocate a new one
+    CFGrammar::Attribute getOrCreateIndCallContext(const CallICFGNode* cs)
+    {
+        auto it = indCallContextMap_.find(cs);
+        if (it != indCallContextMap_.end())
+            return it->second;
+
+        assert(
+            nextCallContextId_ <= 0xFFFF &&
+            "Call context attribute exceeds 16-bit CFGrammar::Attribute limit");
+        CFGrammar::Attribute attr =
+            static_cast<CFGrammar::Attribute>(nextCallContextId_++);
+        indCallContextMap_.emplace(cs, attr);
+        return attr;
+    }
+
+    /// Add a context-sensitive call edge from an actual argument to a formal
+    /// parameter
+    void addIndCallEdge(NodeID src, NodeID dst, const CallICFGNode* cs)
+    {
+        if (callKind_ == -1)
+            return;
+
+        CFGrammar::Attribute attr = getOrCreateIndCallContext(cs);
+        CFGrammar::Kind attrCallKind =
+            CFGrammar::getAttributedKind(attr, callKind_);
+
+        CFLNode* srcNode = graph->getGNode(src);
+        CFLNode* dstNode = graph->getGNode(dst);
+        if (graph->hasEdge(srcNode, dstNode, attrCallKind) != nullptr)
+            return;
+
+        if (const CFLEdge* edge =
+                graph->addCFLEdge(srcNode, dstNode, attrCallKind))
+            pushIntoWorklist(edge);
+    }
+
+    /// Add a context-sensitive return edge from a callee return node to a
+    /// callsite return node
+    void addIndRetEdge(NodeID src, NodeID dst, const CallICFGNode* cs)
+    {
+        if (retKind_ == -1)
+            return;
+
+        CFGrammar::Attribute attr = getOrCreateIndCallContext(cs);
+        CFGrammar::Kind attrRetKind =
+            CFGrammar::getAttributedKind(attr, retKind_);
+
+        CFLNode* srcNode = graph->getGNode(src);
+        CFLNode* dstNode = graph->getGNode(dst);
+        if (graph->hasEdge(srcNode, dstNode, attrRetKind) != nullptr)
+            return;
+
+        if (const CFLEdge* edge =
+                graph->addCFLEdge(srcNode, dstNode, attrRetKind))
+            pushIntoWorklist(edge);
     }
 
     void convertResults(GrB_Matrix matrix)
@@ -449,11 +524,16 @@ private:
     std::unordered_set<int> copyKinds_;
     std::unordered_set<int> bracketKinds;
     int callKind_;
+    int callBarKind_;
     int retKind_;
+    int retBarKind_;
     int gepKind_;
     int gepBarKind_;
     size_t callMaxFunInd = 0;
     size_t gepMaxInd = 0;
+    size_t nextCallContextId_ = 0;
+    std::unordered_map<const CallICFGNode*, CFGrammar::Attribute>
+        indCallContextMap_;
     using GrBMatrixOwner =
         std::unique_ptr<GrB_Matrix, GrB_Info (*)(GrB_Matrix* mat)>;
     using GrBMatrixArray = std::vector<GrBMatrixOwner>;

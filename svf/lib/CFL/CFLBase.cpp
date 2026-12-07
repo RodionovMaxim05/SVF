@@ -87,6 +87,7 @@ void CFLBase::buildCFLGraph()
     double start = stat->getClk(true);
 
     AliasCFLGraphBuilder cflGraphBuilder = AliasCFLGraphBuilder();
+    cflGraphBuilder.setCallContextSensitive(isCallContextSensitive());
     if (Options::CFLGraph().empty()) // built from PAG
     {
         PointerAnalysis::initialize();
@@ -94,7 +95,7 @@ void CFLBase::buildCFLGraph()
         if (Options::PEGTransfer())
             graph = cflGraphBuilder.buildBiPEGgraph(consCG, grammarBase->getStartKind(), grammarBase, pag);
         else
-            graph = cflGraphBuilder.buildBigraph(consCG, grammarBase->getStartKind(), grammarBase);
+            graph = cflGraphBuilder.buildBigraph(consCG, grammarBase->getStartKind(), grammarBase, pag);
         delete consCG;
     }
     else
