@@ -4,10 +4,20 @@
 #include "CFL/CFGrammar.h"
 #include "CFL/CFLSolver.h"
 #include "Graphs/CFLGraph.h"
+#include "Graphs/ICFGNode.h"
+#include "Graphs/PAG.h"
 #include "LAGraph.h"
-#include "MemoryModel/PointerAnalysisImpl.h"
+#include "Util/Options.h"
 #include "Util/SVFUtil.h"
 #include "cfl_idr.h"
+
+#include <algorithm>
+#include <cassert>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 namespace SVF
 {
@@ -40,6 +50,8 @@ public:
         gepKind_ = terminals.count("gep") ? grammar->strToKind("gep") : -1;
         gepBarKind_ =
             terminals.count("gepbar") ? grammar->strToKind("gepbar") : -1;
+        epsilonKind_ =
+            terminals.count("epsilon") ? grammar->strToKind("epsilon") : -1;
 
         for (int k : {callKind_, retKind_, gepKind_, gepBarKind_})
         {
@@ -59,6 +71,12 @@ public:
             {
                 copyKinds_.insert(termId);
             }
+        }
+
+        if (useCustomGrammar())
+        {
+            analyzeGrammarAttributes();
+            setupPlainTermLayout();
         }
 
         // Initialize nextCallContextId_ past all existing direct call/ret
@@ -104,8 +122,40 @@ public:
     }
 
     /// Compute the maximum bracket and parenthesis indices from graph edges
+    /// or custom grammar declarations
     void setMaxInds()
     {
+        braAttrToIdx_.clear();
+        parAttrToIdx_.clear();
+
+        if (useCustomGrammar())
+        {
+            if (isParIndexedInGrammar())
+            {
+                const auto& parAttrs = getDeclaredParAttrs();
+                for (size_t i = 0; i < parAttrs.size(); ++i)
+                    parAttrToIdx_[parAttrs[i]] = i;
+                callMaxFunInd = parAttrToIdx_.size();
+            }
+            else
+            {
+                callMaxFunInd = hasAnyParTerminal() ? 1 : 0;
+            }
+
+            if (isBraIndexedInGrammar())
+            {
+                const auto& gepAttrs = getDeclaredBraAttrs();
+                for (size_t i = 0; i < gepAttrs.size(); ++i)
+                    braAttrToIdx_[gepAttrs[i]] = i;
+                gepMaxInd = braAttrToIdx_.size();
+            }
+            else
+            {
+                gepMaxInd = hasAnyBraTerminal() ? 1 : 0;
+            }
+            return;
+        }
+
         for (const auto& edgeIt : graph->getCFLEdges())
         {
             auto edgeKind = edgeIt->getEdgeKindWithMask();
@@ -218,6 +268,8 @@ public:
     void reset()
     {
         TermToMatrix.clear();
+        plainMatrices.clear();
+        plainMatricesHolder.clear();
         Output.reset();
         NormalMatrix.reset();
     }
@@ -239,10 +291,25 @@ public:
         reset();
         setMaxInds();
         auto nodeNum = LAGraphToSVFNodes.size();
+        const bool custom = useCustomGrammar();
+
         NormalMatrix = GrBMatrixOwner{&NormalMatrixHolder, GrB_Matrix_free};
         checkResult(
             GrB_Matrix_new(NormalMatrix.get(), GrB_BOOL, nodeNum, nodeNum),
             "GrB_Matrix_new");
+
+        if (custom)
+        {
+            plainMatricesHolder.assign(IDR_ALIAS_TERMS_COUNT, nullptr);
+            for (size_t i = 0; i < plainMatricesHolder.size(); ++i)
+            {
+                plainMatrices.emplace_back(&plainMatricesHolder[i],
+                                           GrB_Matrix_free);
+                checkResult(GrB_Matrix_new(plainMatrices[i].get(), GrB_BOOL,
+                                           nodeNum, nodeNum),
+                            "GrB_Matrix_new");
+            }
+        }
 
         parenToVec = {
             {TermKind::OpenParenthesis, std::vector<GrB_Matrix>(callMaxFunInd)},
@@ -296,30 +363,70 @@ public:
             }
         }
 
+        auto isParallelCallOrRet = [&](int srcId, int dstId) {
+            return (callOrRetEdges.count(srcId) > 0 &&
+                    callOrRetEdges[srcId].count(dstId) > 0) ||
+                   (callOrRetEdges.count(dstId) > 0 &&
+                    callOrRetEdges[dstId].count(srcId) > 0);
+        };
+
         for (auto& edgeIt : graph->getCFLEdges())
         {
             auto edgeKind = edgeIt->getEdgeKindWithMask();
             auto srcId = SVFToLAGraphNodes.at(edgeIt->getSrcID());
             auto dstId = SVFToLAGraphNodes.at(edgeIt->getDstID());
+            auto attribute = static_cast<unsigned>(edgeIt->getEdgeAttri());
 
-            auto attribute = edgeIt->getEdgeAttri();
-            if (copyKinds_.count(edgeKind) == 0 &&
+            // In custom mode, only addr/addrbar/copy/copybar go into separate
+            // directed plain matrices; all other normal edges go into
+            // NormalMatrix.
+            if (custom)
+            {
+                auto plainIt = plainKindToIdx_.find(edgeKind);
+                if (plainIt != plainKindToIdx_.end())
+                {
+                    if (isParallelCallOrRet(srcId, dstId))
+                        continue;
+
+                    checkResult(GrB_Matrix_setElement_BOOL(
+                                    *plainMatrices[plainIt->second], true,
+                                    srcId, dstId),
+                                "GrB_Matrix_setElement_BOOL");
+                    continue;
+                }
+            }
+
+            bool isOpenPar =
+                (callKind_ != -1 && edgeKind == callKind_) ||
+                (custom && retBarKind_ != -1 && edgeKind == retBarKind_);
+            bool isClosePar =
+                (retKind_ != -1 && edgeKind == retKind_) ||
+                (custom && callBarKind_ != -1 && edgeKind == callBarKind_);
+            bool isGepEdge = (gepKind_ != -1 && edgeKind == gepKind_) ||
+                             (gepBarKind_ != -1 && edgeKind == gepBarKind_);
+
+            if (!custom && copyKinds_.count(edgeKind) == 0 &&
                 bracketKinds.count(edgeKind) == 0)
             {
                 continue;
             }
-            if (bracketKinds.count(edgeKind) == 0 ||
-                (((gepKind_ != -1 && edgeKind == gepKind_) ||
-                  (gepBarKind_ != -1 && edgeKind == gepBarKind_)) &&
-                 (attribute == 0 || unsigned(attribute) >= gepMaxInd)))
+            if (custom && copyKinds_.count(edgeKind) == 0 && !isOpenPar &&
+                !isClosePar && !isGepEdge)
             {
-                if ((callOrRetEdges.count(srcId) > 0 &&
-                     callOrRetEdges[srcId].count(dstId) > 0) ||
-                    (callOrRetEdges.count(dstId) > 0 &&
-                     callOrRetEdges[dstId].count(srcId) > 0))
-                {
+                continue;
+            }
+
+            bool gepIsUnindexed =
+                isGepEdge &&
+                ((custom && isBraIndexedInGrammar())
+                     ? (!braAttrToIdx_.count(attribute))
+                     : (!custom &&
+                        (attribute == 0 || unsigned(attribute) >= gepMaxInd)));
+
+            if ((!isOpenPar && !isClosePar && !isGepEdge) || gepIsUnindexed)
+            {
+                if (isParallelCallOrRet(srcId, dstId))
                     continue;
-                }
 
                 checkResult(GrB_Matrix_setElement_BOOL(*NormalMatrix, true,
                                                        srcId, dstId),
@@ -330,47 +437,78 @@ public:
                 continue;
             }
 
-            if (callKind_ != -1 && edgeKind == callKind_)
+            if (isOpenPar)
             {
+                size_t parIdx = attribute;
+                if (custom)
+                {
+                    if (!isParIndexedInGrammar())
+                        parIdx = 0;
+                    else if (auto it = parAttrToIdx_.find(attribute);
+                             it != parAttrToIdx_.end())
+                        parIdx = it->second;
+                    else
+                        continue;
+                }
+
                 GrB_Matrix* curTermMatrix =
-                    TermToMatrix[TermKind::OpenParenthesis][attribute].get();
+                    TermToMatrix[TermKind::OpenParenthesis][parIdx].get();
                 checkResult(GrB_Matrix_setElement_BOOL(*curTermMatrix, true,
                                                        srcId, dstId),
                             "GrB_Matrix_setElement_BOOL");
 
                 GrB_Matrix* callBarTermMatrix =
-                    TermToMatrix[TermKind::CloseParenthesis][attribute].get();
+                    TermToMatrix[TermKind::CloseParenthesis][parIdx].get();
                 checkResult(GrB_Matrix_setElement_BOOL(*callBarTermMatrix, true,
                                                        dstId, srcId),
                             "GrB_Matrix_setElement_BOOL");
             }
-            else if (retKind_ != -1 && edgeKind == retKind_)
+            else if (isClosePar)
             {
+                size_t parIdx = attribute;
+                if (custom)
+                {
+                    if (!isParIndexedInGrammar())
+                        parIdx = 0;
+                    else if (auto it = parAttrToIdx_.find(attribute);
+                             it != parAttrToIdx_.end())
+                        parIdx = it->second;
+                    else
+                        continue;
+                }
+
                 GrB_Matrix* curTermMatrix =
-                    TermToMatrix[TermKind::CloseParenthesis][attribute].get();
+                    TermToMatrix[TermKind::CloseParenthesis][parIdx].get();
                 checkResult(GrB_Matrix_setElement_BOOL(*curTermMatrix, true,
                                                        srcId, dstId),
                             "GrB_Matrix_setElement_BOOL");
 
                 GrB_Matrix* retBarTermMatrix =
-                    TermToMatrix[TermKind::OpenParenthesis][attribute].get();
+                    TermToMatrix[TermKind::OpenParenthesis][parIdx].get();
                 checkResult(GrB_Matrix_setElement_BOOL(*retBarTermMatrix, true,
                                                        dstId, srcId),
                             "GrB_Matrix_setElement_BOOL");
             }
-            else if ((gepKind_ != -1 && edgeKind == gepKind_) ||
-                     (gepBarKind_ != -1 && edgeKind == gepBarKind_))
+            else if (isGepEdge)
             {
                 if (gepBarKind_ != -1 && edgeKind == gepBarKind_)
                     std::swap(srcId, dstId);
 
+                size_t braIdx = attribute;
+                if (custom)
+                {
+                    braIdx = isBraIndexedInGrammar()
+                                 ? braAttrToIdx_.at(attribute)
+                                 : 0;
+                }
+
                 GrB_Matrix* gepTermMatrix =
-                    TermToMatrix[TermKind::OpenBracket][attribute].get();
+                    TermToMatrix[TermKind::OpenBracket][braIdx].get();
                 checkResult(GrB_Matrix_setElement_BOOL(*gepTermMatrix, true,
                                                        srcId, dstId),
                             "GrB_Matrix_setElement_BOOL");
                 GrB_Matrix* gepBarTermMatrix =
-                    TermToMatrix[TermKind::CloseBracket][attribute].get();
+                    TermToMatrix[TermKind::CloseBracket][braIdx].get();
                 checkResult(GrB_Matrix_setElement_BOOL(*gepBarTermMatrix, true,
                                                        dstId, srcId),
                             "GrB_Matrix_setElement_BOOL");
@@ -498,9 +636,28 @@ public:
         input.open_par = parenToVec[TermKind::OpenParenthesis].data();
         input.close_par = parenToVec[TermKind::CloseParenthesis].data();
 
-        checkResult(idr_get_over_approx(Output.get(), &input, IDR_ALIAS, NULL,
-                                        false, false),
-                    "idr_get_over_approx");
+        std::unique_ptr<OwnedIdrGrammar> customGrammar;
+        const IdrGrammar* customGrammarPtr = nullptr;
+
+        if (useCustomGrammar())
+        {
+            input.n_plain = static_cast<int64_t>(plainMatricesHolder.size());
+            input.plain = plainMatricesHolder.data();
+
+            customGrammar =
+                std::make_unique<OwnedIdrGrammar>(buildIdrGrammar());
+            customGrammarPtr = &customGrammar->raw;
+        }
+        else
+        {
+            input.n_plain = 0;
+            input.plain = nullptr;
+        }
+
+        checkResult(idr_get_over_approx_custom(Output.get(), &input, IDR_ALIAS,
+                                               customGrammarPtr, nullptr, false,
+                                               false),
+                    "idr_get_over_approx_custom");
 
         yetToBeSolved = false;
         worklist.clear();
@@ -509,6 +666,434 @@ public:
     }
 
 private:
+    struct OwnedIdrGrammar
+    {
+        std::vector<LAGraph_rule_EWCNF> rules;
+        IdrGrammar raw{};
+    };
+
+    static bool useCustomGrammar()
+    {
+        return Options::Customized();
+    }
+
+    [[noreturn]] void rejectGrammar(const std::string& reason,
+                                    GrammarBase::Symbol symbol = 0) const
+    {
+        SVFUtil::errs() << "CFLInterDyckSolver: unsupported custom grammar: "
+                        << reason;
+        if (symbol.kind != 0)
+            SVFUtil::errs()
+                << " (symbol " << grammar->kindToStr(symbol.kind) << ")";
+        SVFUtil::errs() << '\n';
+        std::abort();
+    }
+
+    /// Collect sorted attribute sets for every symbol in CFGrammar and verify
+    /// that indexed rule families are uniform and complete.
+    void analyzeGrammarAttributes()
+    {
+        GrammarBase::Productions productions;
+        for (const auto& prod : grammar->getEpsilonProds())
+            productions.insert(prod);
+        for (const auto& [rhs, prods] : grammar->getSingleRHSToProds())
+            productions.insert(prods.begin(), prods.end());
+        for (const auto& [rhs, prods] : grammar->getFirstRHSToProds())
+            productions.insert(prods.begin(), prods.end());
+
+        symbolAttributes_.clear();
+        for (const auto& prod : productions)
+        {
+            for (GrammarBase::Symbol symbol : prod)
+            {
+                if (symbol.variableAttribute != 0)
+                    rejectGrammar("unexpanded index variable", symbol);
+                symbolAttributes_[symbol.kind].push_back(symbol.attribute);
+            }
+        }
+
+        for (auto& [kind, attributes] : symbolAttributes_)
+        {
+            std::sort(attributes.begin(), attributes.end());
+            attributes.erase(std::unique(attributes.begin(), attributes.end()),
+                             attributes.end());
+        }
+
+        std::unordered_map<GrammarBase::Production,
+                           std::unordered_set<unsigned>,
+                           GrammarBase::SymbolVectorHash>
+            families;
+        for (const auto& prod : productions)
+        {
+            GrammarBase::Production shape;
+            const std::vector<unsigned>* domain = nullptr;
+            unsigned index = 0;
+            for (GrammarBase::Symbol symbol : prod)
+            {
+                const auto& attributes = symbolAttributes_.at(symbol.kind);
+                if (attributes.size() != 1 || attributes.front() != 0)
+                {
+                    if (domain != nullptr &&
+                        (*domain != attributes || index != symbol.attribute))
+                    {
+                        rejectGrammar("indexed symbols in a rule must share "
+                                      "identical attribute domains",
+                                      symbol);
+                    }
+                    domain = &attributes;
+                    index = symbol.attribute;
+                }
+                shape.push_back(GrammarBase::Symbol(symbol.kind));
+            }
+            families[shape].insert(index);
+        }
+
+        for (const auto& [shape, indices] : families)
+        {
+            size_t count = 1;
+            for (GrammarBase::Symbol symbol : shape)
+                count =
+                    std::max(count, symbolAttributes_.at(symbol.kind).size());
+            if (indices.size() != count)
+            {
+                rejectGrammar(
+                    "incomplete indexed rule family for its attribute domain",
+                    shape.front());
+            }
+        }
+    }
+
+    const std::vector<unsigned>& getDeclaredBraAttrs() const
+    {
+        static const std::vector<unsigned> empty;
+        const std::vector<unsigned>* gepAttrs = nullptr;
+        const std::vector<unsigned>* gepBarAttrs = nullptr;
+
+        if (gepKind_ != -1 && symbolAttributes_.count(gepKind_))
+            gepAttrs = &symbolAttributes_.at(gepKind_);
+        if (gepBarKind_ != -1 && symbolAttributes_.count(gepBarKind_))
+            gepBarAttrs = &symbolAttributes_.at(gepBarKind_);
+
+        if (gepAttrs && gepBarAttrs && *gepAttrs != *gepBarAttrs)
+            rejectGrammar("gep and gepbar have mismatched attribute domains");
+
+        if (gepAttrs)
+            return *gepAttrs;
+        if (gepBarAttrs)
+            return *gepBarAttrs;
+        return empty;
+    }
+
+    const std::vector<unsigned>& getDeclaredParAttrs() const
+    {
+        static const std::vector<unsigned> empty;
+        const std::vector<unsigned>* result = nullptr;
+        for (int k : {callKind_, retKind_, callBarKind_, retBarKind_})
+        {
+            if (k != -1 && symbolAttributes_.count(k))
+            {
+                const auto& attrs = symbolAttributes_.at(k);
+                if (result != nullptr && *result != attrs)
+                    rejectGrammar("call/ret terminals have mismatched "
+                                  "attribute domains");
+                result = &attrs;
+            }
+        }
+        return result ? *result : empty;
+    }
+
+    bool hasAnyParTerminal() const
+    {
+        return callKind_ != -1 || callBarKind_ != -1 || retKind_ != -1 ||
+               retBarKind_ != -1;
+    }
+
+    bool hasAnyBraTerminal() const
+    {
+        return gepKind_ != -1 || gepBarKind_ != -1;
+    }
+
+    bool isParIndexedInGrammar() const
+    {
+        const auto& attrs = getDeclaredParAttrs();
+        return !attrs.empty() && (attrs.size() > 1 || attrs.front() != 0);
+    }
+
+    bool isBraIndexedInGrammar() const
+    {
+        const auto& attrs = getDeclaredBraAttrs();
+        return !attrs.empty() && (attrs.size() > 1 || attrs.front() != 0);
+    }
+
+    /// Map addr, addrbar, copy, copybar to IdrAliasTerm slots in `plain`.
+    /// All other ordinary terminals remain mapped to `normal`.
+    void setupPlainTermLayout()
+    {
+        plainKindToIdx_.clear();
+        const auto& terminals = grammar->getTerminals();
+
+        const std::vector<std::pair<std::string, size_t>> plainAliasTerms = {
+            {"addr", IDR_ALIAS_ADDR},
+            {"addrbar", IDR_ALIAS_ADDR_BAR},
+            {"copy", IDR_ALIAS_COPY},
+            {"copybar", IDR_ALIAS_COPY_BAR},
+        };
+
+        for (const auto& [name, slot] : plainAliasTerms)
+        {
+            if (terminals.count(name))
+            {
+                int kind = grammar->strToKind(name);
+                if (symbolAttributes_.count(kind) &&
+                    (symbolAttributes_.at(kind).size() > 1 ||
+                     symbolAttributes_.at(kind).front() != 0))
+                {
+                    rejectGrammar("plain alias terminal cannot be indexed",
+                                  GrammarBase::Symbol(kind));
+                }
+                plainKindToIdx_[kind] = slot;
+            }
+        }
+    }
+
+    OwnedIdrGrammar buildIdrGrammar() const
+    {
+        OwnedIdrGrammar out;
+
+        // 1. Assign nonterminal IDs: [0 .. nonterms_count - 1]
+        //    Start symbol MUST be 0.
+        std::unordered_map<int, int32_t> nonTermBaseId;
+        std::unordered_map<int, uint32_t> nonTermGroupSize;
+        int32_t nextNonTermId = 0;
+
+        auto registerNonTerm = [&](int kind) {
+            if (nonTermBaseId.count(kind))
+                return;
+            uint32_t count = 1;
+            auto attrIt = symbolAttributes_.find(kind);
+            if (attrIt != symbolAttributes_.end() && !attrIt->second.empty())
+                count = static_cast<uint32_t>(attrIt->second.size());
+
+            nonTermBaseId[kind] = nextNonTermId;
+            nonTermGroupSize[kind] = count;
+            nextNonTermId += static_cast<int32_t>(count);
+        };
+
+        registerNonTerm(grammar->getStartKind());
+        for (const auto& [name, kind] : grammar->getNonterminals())
+            registerNonTerm(kind);
+
+        // Helper epsilon nonterminal for unit nonterminal productions A -> B
+        int32_t identityNonTerm = -1;
+        bool needIdentity = false;
+        for (const auto& [rhs, prods] : grammar->getSingleRHSToProds())
+        {
+            for (const auto& prod : prods)
+            {
+                if (nonTermBaseId.count(prod[1].kind))
+                    needIdentity = true;
+            }
+        }
+        if (needIdentity)
+        {
+            identityNonTerm = nextNonTermId++;
+            out.rules.push_back({identityNonTerm, -1, -1, 0, 0, nullptr});
+        }
+
+        const int32_t nontermsCount = nextNonTermId;
+        out.raw.nonterms_count = nontermsCount;
+
+        // 2. Terminal layout:
+        //    [0 .. n_par - 1]                              -> open_par
+        //    [n_par .. 2*n_par - 1]                        -> close_par
+        //    [2*n_par .. 2*n_par + n_bra - 1]              -> open_bra
+        //    [2*n_par + n_bra .. 2*n_par + 2*n_bra - 1]    -> close_bra
+        //    [2*(n_par + n_bra)]                           -> normal
+        //    [2*(n_par + n_bra) + 1 .. + n_plain]          ->
+        //    plain[0..n_plain-1]
+        const int32_t nPar = static_cast<int32_t>(callMaxFunInd);
+        const int32_t nBra = static_cast<int32_t>(gepMaxInd);
+        const int32_t nPlain = static_cast<int32_t>(plainMatricesHolder.size());
+
+        const int32_t openParBase = nontermsCount;
+        const int32_t closeParBase = nontermsCount + nPar;
+        const int32_t openBraBase = nontermsCount + 2 * nPar;
+        const int32_t closeBraBase = nontermsCount + 2 * nPar + nBra;
+        const int32_t normalTermId = nontermsCount + 2 * nPar + 2 * nBra;
+        const int32_t plainBase = normalTermId + 1;
+
+        out.raw.terms_count = 2 * nPar + 2 * nBra + 1 + nPlain;
+
+        const bool parIndexed = isParIndexedInGrammar();
+        const bool braIndexed = isBraIndexedInGrammar();
+
+        // Helper to resolve any SVF symbol kind into EWCNF symbol ID + index
+        // info
+        auto resolveSymbol = [&](int svfKind, uint8_t indexBit,
+                                 uint32_t& ruleIndexedCount,
+                                 uint8_t& ruleIndexedMask) -> int32_t {
+            auto applyGroup = [&](uint32_t groupSize) {
+                if (groupSize > 1)
+                {
+                    assert((ruleIndexedCount <= 1 ||
+                            ruleIndexedCount == groupSize) &&
+                           "Mismatched indexed group sizes in rule");
+                    ruleIndexedCount = groupSize;
+                    ruleIndexedMask |= indexBit;
+                }
+            };
+
+            if (nonTermBaseId.count(svfKind))
+            {
+                applyGroup(nonTermGroupSize.at(svfKind));
+                return nonTermBaseId.at(svfKind);
+            }
+
+            if ((callKind_ != -1 && svfKind == callKind_) ||
+                (retBarKind_ != -1 && svfKind == retBarKind_))
+            {
+                if (parIndexed)
+                    applyGroup(
+                        static_cast<uint32_t>(getDeclaredParAttrs().size()));
+                return openParBase;
+            }
+
+            if ((retKind_ != -1 && svfKind == retKind_) ||
+                (callBarKind_ != -1 && svfKind == callBarKind_))
+            {
+                if (parIndexed)
+                    applyGroup(
+                        static_cast<uint32_t>(getDeclaredParAttrs().size()));
+                return closeParBase;
+            }
+
+            if (gepKind_ != -1 && svfKind == gepKind_)
+            {
+                if (braIndexed)
+                    applyGroup(
+                        static_cast<uint32_t>(getDeclaredBraAttrs().size()));
+                return openBraBase;
+            }
+
+            if (gepBarKind_ != -1 && svfKind == gepBarKind_)
+            {
+                if (braIndexed)
+                    applyGroup(
+                        static_cast<uint32_t>(getDeclaredBraAttrs().size()));
+                return closeBraBase;
+            }
+
+            auto plainIt = plainKindToIdx_.find(svfKind);
+            if (plainIt != plainKindToIdx_.end())
+            {
+                return plainBase + static_cast<int32_t>(plainIt->second);
+            }
+
+            // All other ordinary terminals map to `normal`.
+            return normalTermId;
+        };
+
+        // 3. Emit deduplicated productions in EWCNF format
+        struct RawRuleKey
+        {
+            int32_t lhs;
+            int32_t a;
+            int32_t b;
+            bool operator==(const RawRuleKey& o) const
+            {
+                return lhs == o.lhs && a == o.a && b == o.b;
+            }
+        };
+        struct RawRuleKeyHash
+        {
+            size_t operator()(const RawRuleKey& k) const
+            {
+                return std::hash<int32_t>{}(k.lhs) ^
+                       (std::hash<int32_t>{}(k.a) << 1) ^
+                       (std::hash<int32_t>{}(k.b) << 2);
+            }
+        };
+        std::unordered_set<RawRuleKey, RawRuleKeyHash> emitted;
+
+        auto addRule = [&](int32_t lhs, int32_t prodA, int32_t prodB,
+                           uint32_t idxCount, uint8_t idxMask) {
+            if (!emitted.insert({lhs, prodA, prodB}).second)
+                return;
+            if (idxCount <= 1)
+            {
+                idxCount = 0;
+                idxMask = 0;
+            }
+            out.rules.push_back(
+                {lhs, prodA, prodB, idxCount, idxMask, nullptr});
+        };
+
+        // A -> eps
+        for (const auto& prod : grammar->getEpsilonProds())
+        {
+            uint32_t idxCount = 0;
+            uint8_t idxMask = 0;
+            int32_t lhs =
+                resolveSymbol(grammar->getLHSSymbol(prod).kind,
+                              LAGraph_EWNCF_INDEX_NONTERM, idxCount, idxMask);
+            addRule(lhs, -1, -1, idxCount, idxMask);
+        }
+
+        // A -> X
+        for (const auto& [rhs, prods] : grammar->getSingleRHSToProds())
+        {
+            for (const auto& prod : prods)
+            {
+                uint32_t idxCount = 0;
+                uint8_t idxMask = 0;
+                int32_t lhs =
+                    resolveSymbol(prod[0].kind, LAGraph_EWNCF_INDEX_NONTERM,
+                                  idxCount, idxMask);
+                int rhsKind = prod[1].kind;
+
+                if (rhsKind == epsilonKind_)
+                {
+                    addRule(lhs, -1, -1, idxCount, idxMask);
+                    continue;
+                }
+
+                int32_t prodA = resolveSymbol(
+                    rhsKind, LAGraph_EWNCF_INDEX_PROD_A, idxCount, idxMask);
+                int32_t prodB = -1;
+
+                if (nonTermBaseId.count(rhsKind))
+                    prodB = identityNonTerm;
+
+                addRule(lhs, prodA, prodB, idxCount, idxMask);
+            }
+        }
+
+        // A -> X Y
+        for (const auto& [firstRhs, prods] : grammar->getFirstRHSToProds())
+        {
+            for (const auto& prod : prods)
+            {
+                uint32_t idxCount = 0;
+                uint8_t idxMask = 0;
+                int32_t lhs =
+                    resolveSymbol(prod[0].kind, LAGraph_EWNCF_INDEX_NONTERM,
+                                  idxCount, idxMask);
+                int32_t prodA =
+                    resolveSymbol(prod[1].kind, LAGraph_EWNCF_INDEX_PROD_A,
+                                  idxCount, idxMask);
+                int32_t prodB =
+                    resolveSymbol(prod[2].kind, LAGraph_EWNCF_INDEX_PROD_B,
+                                  idxCount, idxMask);
+
+                addRule(lhs, prodA, prodB, idxCount, idxMask);
+            }
+        }
+
+        out.raw.rules_count = static_cast<int64_t>(out.rules.size());
+        out.raw.rules = out.rules.data();
+        return out;
+    }
+
     static void checkResult(GrB_Info result, const char* operation)
     {
         if (result == GrB_SUCCESS)
@@ -529,11 +1114,19 @@ private:
     int retBarKind_;
     int gepKind_;
     int gepBarKind_;
+    int epsilonKind_ = -1;
     size_t callMaxFunInd = 0;
     size_t gepMaxInd = 0;
     size_t nextCallContextId_ = 0;
     std::unordered_map<const CallICFGNode*, CFGrammar::Attribute>
         indCallContextMap_;
+
+    // Custom grammar symbol/attribute mappings
+    std::unordered_map<int, std::vector<unsigned>> symbolAttributes_;
+    std::unordered_map<unsigned, size_t> braAttrToIdx_;
+    std::unordered_map<unsigned, size_t> parAttrToIdx_;
+    std::unordered_map<int, size_t> plainKindToIdx_;
+
     using GrBMatrixOwner =
         std::unique_ptr<GrB_Matrix, GrB_Info (*)(GrB_Matrix* mat)>;
     using GrBMatrixArray = std::vector<GrBMatrixOwner>;
@@ -548,6 +1141,9 @@ private:
     GrBMatrixOwner NormalMatrix;
     GrBMatrixOwner Output;
     std::unordered_map<TermKind, GrBMatrixArray> TermToMatrix;
+
+    std::vector<GrB_Matrix> plainMatricesHolder;
+    GrBMatrixArray plainMatrices;
 };
 } // namespace SVF
 #endif
