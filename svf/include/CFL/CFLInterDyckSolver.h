@@ -377,9 +377,10 @@ public:
             auto dstId = SVFToLAGraphNodes.at(edgeIt->getDstID());
             auto attribute = static_cast<unsigned>(edgeIt->getEdgeAttri());
 
-            // In custom mode, only addr/addrbar/copy/copybar go into separate
-            // directed plain matrices; all other normal edges go into
-            // NormalMatrix.
+            // In custom mode,
+            // addr/addrbar/copy/copybar/store/storebar/load/loadbar/vgep/vgepbar
+            // go into separate directed plain matrices; all other
+            // normal edges go into NormalMatrix.
             if (custom)
             {
                 auto plainIt = plainKindToIdx_.find(edgeKind);
@@ -825,18 +826,20 @@ private:
         return !attrs.empty() && (attrs.size() > 1 || attrs.front() != 0);
     }
 
-    /// Map addr, addrbar, copy, copybar to IdrAliasTerm slots in `plain`.
-    /// All other ordinary terminals remain mapped to `normal`.
+    /// Map addr, addrbar, copy, copybar, store, storebar, load, loadbar, vgep,
+    /// vgepbar to IdrAliasTerm slots in `plain`. All other ordinary terminals
+    /// remain mapped to `normal`.
     void setupPlainTermLayout()
     {
         plainKindToIdx_.clear();
         const auto& terminals = grammar->getTerminals();
 
         const std::vector<std::pair<std::string, size_t>> plainAliasTerms = {
-            {"addr", IDR_ALIAS_ADDR},
-            {"addrbar", IDR_ALIAS_ADDR_BAR},
-            {"copy", IDR_ALIAS_COPY},
-            {"copybar", IDR_ALIAS_COPY_BAR},
+            {"addr", IDR_ALIAS_ADDR},   {"addrbar", IDR_ALIAS_ADDR_BAR},
+            {"copy", IDR_ALIAS_COPY},   {"copybar", IDR_ALIAS_COPY_BAR},
+            {"store", IDR_ALIAS_STORE}, {"storebar", IDR_ALIAS_STORE_BAR},
+            {"load", IDR_ALIAS_LOAD},   {"loadbar", IDR_ALIAS_LOAD_BAR},
+            {"vgep", IDR_ALIAS_VGEP},   {"vgepbar", IDR_ALIAS_VGEP_BAR},
         };
 
         for (const auto& [name, slot] : plainAliasTerms)
