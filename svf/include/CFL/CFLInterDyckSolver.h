@@ -126,22 +126,11 @@ public:
     void setMaxInds()
     {
         braAttrToIdx_.clear();
-        parAttrToIdx_.clear();
+        callMaxFunInd = 0;
+        gepMaxInd = 0;
 
         if (useCustomGrammar())
         {
-            if (isParIndexedInGrammar())
-            {
-                const auto& parAttrs = getDeclaredParAttrs();
-                for (size_t i = 0; i < parAttrs.size(); ++i)
-                    parAttrToIdx_[parAttrs[i]] = i;
-                callMaxFunInd = parAttrToIdx_.size();
-            }
-            else
-            {
-                callMaxFunInd = hasAnyParTerminal() ? 1 : 0;
-            }
-
             if (isBraIndexedInGrammar())
             {
                 const auto& gepAttrs = getDeclaredBraAttrs();
@@ -153,7 +142,6 @@ public:
             {
                 gepMaxInd = hasAnyBraTerminal() ? 1 : 0;
             }
-            return;
         }
 
         for (const auto& edgeIt : graph->getCFLEdges())
@@ -167,14 +155,17 @@ public:
             {
                 callMaxFunInd = std::max<size_t>(attr + 1, callMaxFunInd);
             }
-            else if ((gepKind_ != -1 && edgeKind == gepKind_) ||
-                     (gepBarKind_ != -1 && edgeKind == gepBarKind_))
+            else if (!useCustomGrammar() &&
+                     ((gepKind_ != -1 && edgeKind == gepKind_) ||
+                      (gepBarKind_ != -1 && edgeKind == gepBarKind_)))
             {
                 gepMaxInd = std::max<size_t>(attr + 1, gepMaxInd);
             }
         }
 
         callMaxFunInd = std::max<size_t>(callMaxFunInd, nextCallContextId_);
+        if (useCustomGrammar() && callMaxFunInd == 0 && hasAnyParTerminal())
+            callMaxFunInd = 1;
     }
 
     /// Return an existing call context attribute for an indirect callsite, or
@@ -198,42 +189,48 @@ public:
     /// parameter
     void addIndCallEdge(NodeID src, NodeID dst, const CallICFGNode* cs)
     {
-        if (callKind_ == -1)
+        if (callKind_ == -1 || !graph->hasGNode(src) || !graph->hasGNode(dst))
             return;
 
         CFGrammar::Attribute attr = getOrCreateIndCallContext(cs);
-        CFGrammar::Kind attrCallKind =
-            CFGrammar::getAttributedKind(attr, callKind_);
-
         CFLNode* srcNode = graph->getGNode(src);
         CFLNode* dstNode = graph->getGNode(dst);
-        if (graph->hasEdge(srcNode, dstNode, attrCallKind) != nullptr)
-            return;
 
-        if (const CFLEdge* edge =
-                graph->addCFLEdge(srcNode, dstNode, attrCallKind))
-            pushIntoWorklist(edge);
+        auto addEdge = [&](CFLNode* from, CFLNode* to, int kind) {
+            if (kind == -1)
+                return;
+            CFGrammar::Kind attrKind = CFGrammar::getAttributedKind(attr, kind);
+            if (graph->hasEdge(from, to, attrKind) == nullptr)
+                if (const CFLEdge* edge = graph->addCFLEdge(from, to, attrKind))
+                    pushIntoWorklist(edge);
+        };
+
+        addEdge(srcNode, dstNode, callKind_);
+        addEdge(dstNode, srcNode, callBarKind_);
     }
 
     /// Add a context-sensitive return edge from a callee return node to a
     /// callsite return node
     void addIndRetEdge(NodeID src, NodeID dst, const CallICFGNode* cs)
     {
-        if (retKind_ == -1)
+        if (retKind_ == -1 || !graph->hasGNode(src) || !graph->hasGNode(dst))
             return;
 
         CFGrammar::Attribute attr = getOrCreateIndCallContext(cs);
-        CFGrammar::Kind attrRetKind =
-            CFGrammar::getAttributedKind(attr, retKind_);
-
         CFLNode* srcNode = graph->getGNode(src);
         CFLNode* dstNode = graph->getGNode(dst);
-        if (graph->hasEdge(srcNode, dstNode, attrRetKind) != nullptr)
-            return;
 
-        if (const CFLEdge* edge =
-                graph->addCFLEdge(srcNode, dstNode, attrRetKind))
-            pushIntoWorklist(edge);
+        auto addEdge = [&](CFLNode* from, CFLNode* to, int kind) {
+            if (kind == -1)
+                return;
+            CFGrammar::Kind attrKind = CFGrammar::getAttributedKind(attr, kind);
+            if (graph->hasEdge(from, to, attrKind) == nullptr)
+                if (const CFLEdge* edge = graph->addCFLEdge(from, to, attrKind))
+                    pushIntoWorklist(edge);
+        };
+
+        addEdge(srcNode, dstNode, retKind_);
+        addEdge(dstNode, srcNode, retBarKind_);
     }
 
     void convertResults(GrB_Matrix matrix)
@@ -441,16 +438,6 @@ public:
             if (isOpenPar)
             {
                 size_t parIdx = attribute;
-                if (custom)
-                {
-                    if (!isParIndexedInGrammar())
-                        parIdx = 0;
-                    else if (auto it = parAttrToIdx_.find(attribute);
-                             it != parAttrToIdx_.end())
-                        parIdx = it->second;
-                    else
-                        continue;
-                }
 
                 GrB_Matrix* curTermMatrix =
                     TermToMatrix[TermKind::OpenParenthesis][parIdx].get();
@@ -493,16 +480,6 @@ public:
             else if (isClosePar)
             {
                 size_t parIdx = attribute;
-                if (custom)
-                {
-                    if (!isParIndexedInGrammar())
-                        parIdx = 0;
-                    else if (auto it = parAttrToIdx_.find(attribute);
-                             it != parAttrToIdx_.end())
-                        parIdx = it->second;
-                    else
-                        continue;
-                }
 
                 GrB_Matrix* curTermMatrix =
                     TermToMatrix[TermKind::CloseParenthesis][parIdx].get();
@@ -1193,7 +1170,6 @@ private:
     // Custom grammar symbol/attribute mappings
     std::unordered_map<int, std::vector<unsigned>> symbolAttributes_;
     std::unordered_map<unsigned, size_t> braAttrToIdx_;
-    std::unordered_map<unsigned, size_t> parAttrToIdx_;
     std::unordered_map<int, size_t> plainKindToIdx_;
 
     using GrBMatrixOwner =
