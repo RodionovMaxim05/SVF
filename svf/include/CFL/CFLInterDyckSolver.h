@@ -463,6 +463,32 @@ public:
                 checkResult(GrB_Matrix_setElement_BOOL(*callBarTermMatrix, true,
                                                        dstId, srcId),
                             "GrB_Matrix_setElement_BOOL");
+
+                if (custom)
+                {
+                    if (callKind_ != -1 && edgeKind == callKind_)
+                    {
+                        checkResult(GrB_Matrix_setElement_BOOL(
+                                        *plainMatrices[IDR_ALIAS_CALL], true,
+                                        srcId, dstId),
+                                    "GrB_Matrix_setElement_BOOL");
+                        checkResult(GrB_Matrix_setElement_BOOL(
+                                        *plainMatrices[IDR_ALIAS_CALL_BAR],
+                                        true, dstId, srcId),
+                                    "GrB_Matrix_setElement_BOOL");
+                    }
+                    else if (retBarKind_ != -1 && edgeKind == retBarKind_)
+                    {
+                        checkResult(GrB_Matrix_setElement_BOOL(
+                                        *plainMatrices[IDR_ALIAS_RET_BAR], true,
+                                        srcId, dstId),
+                                    "GrB_Matrix_setElement_BOOL");
+                        checkResult(GrB_Matrix_setElement_BOOL(
+                                        *plainMatrices[IDR_ALIAS_RET], true,
+                                        dstId, srcId),
+                                    "GrB_Matrix_setElement_BOOL");
+                    }
+                }
             }
             else if (isClosePar)
             {
@@ -489,6 +515,32 @@ public:
                 checkResult(GrB_Matrix_setElement_BOOL(*retBarTermMatrix, true,
                                                        dstId, srcId),
                             "GrB_Matrix_setElement_BOOL");
+
+                if (custom)
+                {
+                    if (retKind_ != -1 && edgeKind == retKind_)
+                    {
+                        checkResult(GrB_Matrix_setElement_BOOL(
+                                        *plainMatrices[IDR_ALIAS_RET], true,
+                                        srcId, dstId),
+                                    "GrB_Matrix_setElement_BOOL");
+                        checkResult(GrB_Matrix_setElement_BOOL(
+                                        *plainMatrices[IDR_ALIAS_RET_BAR], true,
+                                        dstId, srcId),
+                                    "GrB_Matrix_setElement_BOOL");
+                    }
+                    else if (callBarKind_ != -1 && edgeKind == callBarKind_)
+                    {
+                        checkResult(GrB_Matrix_setElement_BOOL(
+                                        *plainMatrices[IDR_ALIAS_CALL_BAR],
+                                        true, srcId, dstId),
+                                    "GrB_Matrix_setElement_BOOL");
+                        checkResult(GrB_Matrix_setElement_BOOL(
+                                        *plainMatrices[IDR_ALIAS_CALL], true,
+                                        dstId, srcId),
+                                    "GrB_Matrix_setElement_BOOL");
+                    }
+                }
             }
             else if (isGepEdge)
             {
@@ -600,6 +652,21 @@ public:
                     checkResult(
                         GrB_Matrix_setElement_BOOL(*closeParMat, true, u, u),
                         "GrB_Matrix_setElement_BOOL");
+                }
+            }
+
+            if (custom)
+            {
+                for (int u : globalLAGraphNodes)
+                {
+                    for (IdrAliasTerm slot :
+                         {IDR_ALIAS_CALL, IDR_ALIAS_CALL_BAR, IDR_ALIAS_RET,
+                          IDR_ALIAS_RET_BAR})
+                    {
+                        checkResult(GrB_Matrix_setElement_BOOL(
+                                        *plainMatrices[slot], true, u, u),
+                                    "GrB_Matrix_setElement_BOOL");
+                    }
                 }
             }
         }
@@ -918,8 +985,6 @@ private:
         const int32_t nBra = static_cast<int32_t>(gepMaxInd);
         const int32_t nPlain = static_cast<int32_t>(plainMatricesHolder.size());
 
-        const int32_t openParBase = nontermsCount;
-        const int32_t closeParBase = nontermsCount + nPar;
         const int32_t openBraBase = nontermsCount + 2 * nPar;
         const int32_t closeBraBase = nontermsCount + 2 * nPar + nBra;
         const int32_t normalTermId = nontermsCount + 2 * nPar + 2 * nBra;
@@ -927,7 +992,6 @@ private:
 
         out.raw.terms_count = 2 * nPar + 2 * nBra + 1 + nPlain;
 
-        const bool parIndexed = isParIndexedInGrammar();
         const bool braIndexed = isBraIndexedInGrammar();
 
         // Helper to resolve any SVF symbol kind into EWCNF symbol ID + index
@@ -952,22 +1016,24 @@ private:
                 return nonTermBaseId.at(svfKind);
             }
 
-            if ((callKind_ != -1 && svfKind == callKind_) ||
-                (retBarKind_ != -1 && svfKind == retBarKind_))
+            if (callKind_ != -1 && svfKind == callKind_)
             {
-                if (parIndexed)
-                    applyGroup(
-                        static_cast<uint32_t>(getDeclaredParAttrs().size()));
-                return openParBase;
+                return plainBase + static_cast<int32_t>(IDR_ALIAS_CALL);
             }
 
-            if ((retKind_ != -1 && svfKind == retKind_) ||
-                (callBarKind_ != -1 && svfKind == callBarKind_))
+            if (callBarKind_ != -1 && svfKind == callBarKind_)
             {
-                if (parIndexed)
-                    applyGroup(
-                        static_cast<uint32_t>(getDeclaredParAttrs().size()));
-                return closeParBase;
+                return plainBase + static_cast<int32_t>(IDR_ALIAS_CALL_BAR);
+            }
+
+            if (retKind_ != -1 && svfKind == retKind_)
+            {
+                return plainBase + static_cast<int32_t>(IDR_ALIAS_RET);
+            }
+
+            if (retBarKind_ != -1 && svfKind == retBarKind_)
+            {
+                return plainBase + static_cast<int32_t>(IDR_ALIAS_RET_BAR);
             }
 
             if (gepKind_ != -1 && svfKind == gepKind_)
