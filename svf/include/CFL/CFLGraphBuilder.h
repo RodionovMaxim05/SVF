@@ -155,7 +155,8 @@ private:
     void addBiGepCFLEdge(CFLGraph *cflGraph,  ConstraintNode* src, ConstraintNode* dst, CFGrammar::Attribute attri);
 
     /// Add context-sensitive call/ret edges for all direct callsites in PAG
-    void addDirectCallContextEdges(PAG* pag);
+    Set<std::pair<NodeID, NodeID>> addDirectCallContextEdges(PAG* pag);
+
 
     bool callContextSensitive = false;
 };

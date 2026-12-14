@@ -96,6 +96,11 @@ public:
         }
     }
 
+    CFLInterDyckSolver(const CFLInterDyckSolver&) = delete;
+    CFLInterDyckSolver& operator=(const CFLInterDyckSolver&) = delete;
+    CFLInterDyckSolver(CFLInterDyckSolver&&) = delete;
+    CFLInterDyckSolver& operator=(CFLInterDyckSolver&&) = delete;
+
     enum class TermKind : uint8_t
     {
         Normal,
@@ -332,9 +337,8 @@ public:
 
         for (unsigned i = 0; i < callMaxFunInd; ++i)
         {
-            std::unordered_set parenthesis{TermKind::OpenParenthesis,
-                                           TermKind::CloseParenthesis};
-            for (auto parenthesisKind : parenthesis)
+            for (auto parenthesisKind :
+                 {TermKind::OpenParenthesis, TermKind::CloseParenthesis})
             {
                 TermToMatrix[parenthesisKind].push_back(GrBMatrixOwner{
                     &parenToVec[parenthesisKind][i], GrB_Matrix_free});
@@ -348,9 +352,8 @@ public:
 
         for (unsigned i = 0; i < gepMaxInd; ++i)
         {
-            std::unordered_set brackets{TermKind::OpenBracket,
-                                        TermKind::CloseBracket};
-            for (auto bracketKind : brackets)
+            for (auto bracketKind :
+                 {TermKind::OpenBracket, TermKind::CloseBracket})
             {
                 TermToMatrix[bracketKind].push_back(GrBMatrixOwner{
                     &parenToVec[bracketKind][i], GrB_Matrix_free});

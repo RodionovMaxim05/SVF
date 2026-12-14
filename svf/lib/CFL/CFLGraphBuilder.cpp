@@ -361,15 +361,16 @@ void AliasCFLGraphBuilder::connectCallSiteParams(PAG* pag,
 
 
 /// Add context-sensitive call/ret edges for all direct callsites in PAG
-void AliasCFLGraphBuilder::addDirectCallContextEdges(PAG* pag)
+Set<std::pair<NodeID, NodeID>> AliasCFLGraphBuilder::addDirectCallContextEdges(PAG* pag)
 {
+    Set<std::pair<NodeID, NodeID>> directCallEdges;
     if (pag == nullptr)
-        return;
+        return directCallEdges;
 
     auto callIt = labelToKindMap.find("call");
     auto retIt = labelToKindMap.find("ret");
     if (callIt == labelToKindMap.end() || retIt == labelToKindMap.end())
-        return;
+        return directCallEdges;
 
     Kind callKind = callIt->second;
     Kind retKind = retIt->second;
@@ -399,6 +400,7 @@ void AliasCFLGraphBuilder::addDirectCallContextEdges(PAG* pag)
             if (!cflGraph->hasGNode(src) || !cflGraph->hasGNode(dst))
                 return;
 
+            directCallEdges.insert({src, dst});
             cflGraph->addCFLEdge(cflGraph->getGNode(src), cflGraph->getGNode(dst),
                                  CFGrammar::getAttributedKind(attr, fwdKind));
             addAttribute(fwdKind, attr);
@@ -423,6 +425,8 @@ void AliasCFLGraphBuilder::addDirectCallContextEdges(PAG* pag)
         if (!addedAnyEdge)
             --nextAttr;
     }
+
+    return directCallEdges;
 }
 
 CFLGraph* AliasCFLGraphBuilder::buildBigraph(ConstraintGraph *graph, Kind startKind, GrammarBase *grammar, PAG* pag)
@@ -435,11 +439,22 @@ CFLGraph* AliasCFLGraphBuilder::buildBigraph(ConstraintGraph *graph, Kind startK
         CFLNode* node = new CFLNode((*it).first);
         cflGraph->addCFLNode((*it).first, node);
     }
-    for(auto it = graph->begin(); it!= graph->end(); it++)
+
+    Set<std::pair<NodeID, NodeID>> directCallEdges;
+    if (callContextSensitive && pag != nullptr)
+        directCallEdges = addDirectCallContextEdges(pag);
+
+    for (auto it = graph->begin(); it != graph->end(); it++)
     {
         ConstraintNode* node = (*it).second;
         for(ConstraintEdge* edge : node->getOutEdges())
         {
+            if (edge->getEdgeKind() == ConstraintEdge::Copy &&
+                directCallEdges.count({edge->getSrcID(), edge->getDstID()}))
+            {
+                continue;
+            }
+
             CFGrammar::Kind edgeLabel = edge->getEdgeKind();
             // Need to get the offset from the Const Edge
             // The offset present edge is only from Normal Gep CG at moment
@@ -465,9 +480,6 @@ CFLGraph* AliasCFLGraphBuilder::buildBigraph(ConstraintGraph *graph, Kind startK
         }
     }
 
-    if (callContextSensitive && pag != nullptr)
-        addDirectCallContextEdges(pag);
-
     return cflGraph;
 }
 
@@ -481,11 +493,22 @@ CFLGraph* AliasCFLGraphBuilder::buildBiPEGgraph(ConstraintGraph *graph, Kind sta
         CFLNode* node = new CFLNode((*it).first);
         cflGraph->addCFLNode((*it).first, node);
     }
-    for(auto it = graph->begin(); it!= graph->end(); it++)
+
+    Set<std::pair<NodeID, NodeID>> directCallEdges;
+    if (callContextSensitive && pag != nullptr)
+        directCallEdges = addDirectCallContextEdges(pag);
+
+    for (auto it = graph->begin(); it != graph->end(); it++)
     {
         ConstraintNode* node = (*it).second;
         for(ConstraintEdge* edge : node->getOutEdges())
         {
+            if (edge->getEdgeKind() == ConstraintEdge::Copy &&
+                directCallEdges.count({edge->getSrcID(), edge->getDstID()}))
+            {
+                continue;
+            }
+
             /// Process Store
             if (edge->getEdgeKind() == ConstraintEdge::Store)
             {
@@ -588,9 +611,6 @@ CFLGraph* AliasCFLGraphBuilder::buildBiPEGgraph(ConstraintGraph *graph, Kind sta
             }
         }
     }
-
-    if (callContextSensitive && pag != nullptr)
-        addDirectCallContextEdges(pag);
 
     return cflGraph;
 }
