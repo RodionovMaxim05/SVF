@@ -275,11 +275,25 @@ public:
     {
         SVFToLAGraphNodes.clear();
         LAGraphToSVFNodes.clear();
+
+        NodeID maxNodeId = 0;
+        size_t nodeCount = 0;
+        for (const auto& [nodeID, node] : *graph)
+        {
+            maxNodeId = std::max(maxNodeId, nodeID);
+            ++nodeCount;
+        }
+        if (nodeCount == 0)
+            return;
+
+        LAGraphToSVFNodes.reserve(nodeCount);
+        SVFToLAGraphNodes.assign(static_cast<size_t>(maxNodeId) + 1, -1);
+
         int idx = 0;
         for (const auto& [nodeID, node] : *graph)
         {
-            SVFToLAGraphNodes[nodeID] = idx;
-            LAGraphToSVFNodes[idx++] = nodeID;
+            SVFToLAGraphNodes[nodeID] = idx++;
+            LAGraphToSVFNodes.push_back(nodeID);
         }
     }
 
@@ -351,8 +365,9 @@ public:
         for (auto& edgeIt : graph->getCFLEdges())
         {
             auto edgeKind = edgeIt->getEdgeKindWithMask();
-            auto srcId = SVFToLAGraphNodes.at(edgeIt->getSrcID());
-            auto dstId = SVFToLAGraphNodes.at(edgeIt->getDstID());
+            int srcId = SVFToLAGraphNodes[edgeIt->getSrcID()];
+            int dstId = SVFToLAGraphNodes[edgeIt->getDstID()];
+            assert(srcId != -1 && dstId != -1);
             if ((callKind_ != -1 && edgeKind == callKind_) ||
                 (retKind_ != -1 && edgeKind == retKind_))
             {
@@ -367,11 +382,32 @@ public:
                     callOrRetEdges[dstId].count(srcId) > 0);
         };
 
+        struct MatrixTuples
+        {
+            std::vector<GrB_Index> rows;
+            std::vector<GrB_Index> cols;
+
+            void add(GrB_Index r, GrB_Index c)
+            {
+                rows.push_back(r);
+                cols.push_back(c);
+            }
+        };
+
+        MatrixTuples normalTuples;
+        std::vector<MatrixTuples> plainTuples(custom ? IDR_ALIAS_TERMS_COUNT
+                                                     : 0);
+        std::vector<MatrixTuples> openParTuples(callMaxFunInd);
+        std::vector<MatrixTuples> closeParTuples(callMaxFunInd);
+        std::vector<MatrixTuples> openBraTuples(gepMaxInd);
+        std::vector<MatrixTuples> closeBraTuples(gepMaxInd);
+
         for (auto& edgeIt : graph->getCFLEdges())
         {
             auto edgeKind = edgeIt->getEdgeKindWithMask();
-            auto srcId = SVFToLAGraphNodes.at(edgeIt->getSrcID());
-            auto dstId = SVFToLAGraphNodes.at(edgeIt->getDstID());
+            int srcId = SVFToLAGraphNodes[edgeIt->getSrcID()];
+            int dstId = SVFToLAGraphNodes[edgeIt->getDstID()];
+            assert(srcId != -1 && dstId != -1);
             auto attribute = static_cast<unsigned>(edgeIt->getEdgeAttri());
 
             // In custom mode,
@@ -386,10 +422,7 @@ public:
                     if (isParallelCallOrRet(srcId, dstId))
                         continue;
 
-                    checkResult(GrB_Matrix_setElement_BOOL(
-                                    *plainMatrices[plainIt->second], true,
-                                    srcId, dstId),
-                                "GrB_Matrix_setElement_BOOL");
+                    plainTuples[plainIt->second].add(srcId, dstId);
                     continue;
                 }
             }
@@ -426,96 +459,48 @@ public:
                 if (isParallelCallOrRet(srcId, dstId))
                     continue;
 
-                checkResult(GrB_Matrix_setElement_BOOL(*NormalMatrix, true,
-                                                       srcId, dstId),
-                            "GrB_Matrix_setElement_BOOL");
-                checkResult(GrB_Matrix_setElement_BOOL(*NormalMatrix, true,
-                                                       dstId, srcId),
-                            "GrB_Matrix_setElement_BOOL");
+                normalTuples.add(srcId, dstId);
+                normalTuples.add(dstId, srcId);
                 continue;
             }
 
             if (isOpenPar)
             {
                 size_t parIdx = attribute;
-
-                GrB_Matrix* curTermMatrix =
-                    TermToMatrix[TermKind::OpenParenthesis][parIdx].get();
-                checkResult(GrB_Matrix_setElement_BOOL(*curTermMatrix, true,
-                                                       srcId, dstId),
-                            "GrB_Matrix_setElement_BOOL");
-
-                GrB_Matrix* callBarTermMatrix =
-                    TermToMatrix[TermKind::CloseParenthesis][parIdx].get();
-                checkResult(GrB_Matrix_setElement_BOOL(*callBarTermMatrix, true,
-                                                       dstId, srcId),
-                            "GrB_Matrix_setElement_BOOL");
+                openParTuples[parIdx].add(srcId, dstId);
+                closeParTuples[parIdx].add(dstId, srcId);
 
                 if (custom)
                 {
                     if (callKind_ != -1 && edgeKind == callKind_)
                     {
-                        checkResult(GrB_Matrix_setElement_BOOL(
-                                        *plainMatrices[IDR_ALIAS_CALL], true,
-                                        srcId, dstId),
-                                    "GrB_Matrix_setElement_BOOL");
-                        checkResult(GrB_Matrix_setElement_BOOL(
-                                        *plainMatrices[IDR_ALIAS_CALL_BAR],
-                                        true, dstId, srcId),
-                                    "GrB_Matrix_setElement_BOOL");
+                        plainTuples[IDR_ALIAS_CALL].add(srcId, dstId);
+                        plainTuples[IDR_ALIAS_CALL_BAR].add(dstId, srcId);
                     }
                     else if (retBarKind_ != -1 && edgeKind == retBarKind_)
                     {
-                        checkResult(GrB_Matrix_setElement_BOOL(
-                                        *plainMatrices[IDR_ALIAS_RET_BAR], true,
-                                        srcId, dstId),
-                                    "GrB_Matrix_setElement_BOOL");
-                        checkResult(GrB_Matrix_setElement_BOOL(
-                                        *plainMatrices[IDR_ALIAS_RET], true,
-                                        dstId, srcId),
-                                    "GrB_Matrix_setElement_BOOL");
+                        plainTuples[IDR_ALIAS_RET_BAR].add(srcId, dstId);
+                        plainTuples[IDR_ALIAS_RET].add(dstId, srcId);
                     }
                 }
             }
             else if (isClosePar)
             {
                 size_t parIdx = attribute;
-
-                GrB_Matrix* curTermMatrix =
-                    TermToMatrix[TermKind::CloseParenthesis][parIdx].get();
-                checkResult(GrB_Matrix_setElement_BOOL(*curTermMatrix, true,
-                                                       srcId, dstId),
-                            "GrB_Matrix_setElement_BOOL");
-
-                GrB_Matrix* retBarTermMatrix =
-                    TermToMatrix[TermKind::OpenParenthesis][parIdx].get();
-                checkResult(GrB_Matrix_setElement_BOOL(*retBarTermMatrix, true,
-                                                       dstId, srcId),
-                            "GrB_Matrix_setElement_BOOL");
+                closeParTuples[parIdx].add(srcId, dstId);
+                openParTuples[parIdx].add(dstId, srcId);
 
                 if (custom)
                 {
                     if (retKind_ != -1 && edgeKind == retKind_)
                     {
-                        checkResult(GrB_Matrix_setElement_BOOL(
-                                        *plainMatrices[IDR_ALIAS_RET], true,
-                                        srcId, dstId),
-                                    "GrB_Matrix_setElement_BOOL");
-                        checkResult(GrB_Matrix_setElement_BOOL(
-                                        *plainMatrices[IDR_ALIAS_RET_BAR], true,
-                                        dstId, srcId),
-                                    "GrB_Matrix_setElement_BOOL");
+                        plainTuples[IDR_ALIAS_RET].add(srcId, dstId);
+                        plainTuples[IDR_ALIAS_RET_BAR].add(dstId, srcId);
                     }
                     else if (callBarKind_ != -1 && edgeKind == callBarKind_)
                     {
-                        checkResult(GrB_Matrix_setElement_BOOL(
-                                        *plainMatrices[IDR_ALIAS_CALL_BAR],
-                                        true, srcId, dstId),
-                                    "GrB_Matrix_setElement_BOOL");
-                        checkResult(GrB_Matrix_setElement_BOOL(
-                                        *plainMatrices[IDR_ALIAS_CALL], true,
-                                        dstId, srcId),
-                                    "GrB_Matrix_setElement_BOOL");
+                        plainTuples[IDR_ALIAS_CALL_BAR].add(srcId, dstId);
+                        plainTuples[IDR_ALIAS_CALL].add(dstId, srcId);
                     }
                 }
             }
@@ -532,21 +517,62 @@ public:
                                  : 0;
                 }
 
-                GrB_Matrix* gepTermMatrix =
-                    TermToMatrix[TermKind::OpenBracket][braIdx].get();
-                checkResult(GrB_Matrix_setElement_BOOL(*gepTermMatrix, true,
-                                                       srcId, dstId),
-                            "GrB_Matrix_setElement_BOOL");
-                GrB_Matrix* gepBarTermMatrix =
-                    TermToMatrix[TermKind::CloseBracket][braIdx].get();
-                checkResult(GrB_Matrix_setElement_BOOL(*gepBarTermMatrix, true,
-                                                       dstId, srcId),
-                            "GrB_Matrix_setElement_BOOL");
+                openBraTuples[braIdx].add(srcId, dstId);
+                closeBraTuples[braIdx].add(dstId, srcId);
             }
             else
             {
                 assert(false && "unreachable");
             }
+        }
+
+        size_t maxTupleCount = normalTuples.rows.size();
+        for (const auto& t : plainTuples)
+            maxTupleCount = std::max(maxTupleCount, t.rows.size());
+        for (const auto& t : openParTuples)
+            maxTupleCount = std::max(maxTupleCount, t.rows.size());
+        for (const auto& t : closeParTuples)
+            maxTupleCount = std::max(maxTupleCount, t.rows.size());
+        for (const auto& t : openBraTuples)
+            maxTupleCount = std::max(maxTupleCount, t.rows.size());
+        for (const auto& t : closeBraTuples)
+            maxTupleCount = std::max(maxTupleCount, t.rows.size());
+
+        std::unique_ptr<bool[]> trueVals;
+        if (maxTupleCount > 0)
+        {
+            trueVals = std::make_unique<bool[]>(maxTupleCount);
+            std::fill_n(trueVals.get(), maxTupleCount, true);
+        }
+
+        auto buildBoolMatrix = [&](GrB_Matrix target,
+                                   const MatrixTuples& tuples) {
+            if (tuples.rows.empty())
+                return;
+            checkResult(GrB_Matrix_build_BOOL(
+                            target, tuples.rows.data(), tuples.cols.data(),
+                            trueVals.get(),
+                            static_cast<GrB_Index>(tuples.rows.size()),
+                            GrB_LOR),
+                        "GrB_Matrix_build_BOOL");
+        };
+
+        buildBoolMatrix(*NormalMatrix, normalTuples);
+        for (size_t i = 0; i < plainTuples.size(); ++i)
+            buildBoolMatrix(*plainMatrices[i], plainTuples[i]);
+        for (unsigned i = 0; i < callMaxFunInd; ++i)
+        {
+            buildBoolMatrix(*TermToMatrix[TermKind::OpenParenthesis][i],
+                            openParTuples[i]);
+            buildBoolMatrix(*TermToMatrix[TermKind::CloseParenthesis][i],
+                            closeParTuples[i]);
+        }
+        for (unsigned i = 0; i < gepMaxInd; ++i)
+        {
+            buildBoolMatrix(*TermToMatrix[TermKind::OpenBracket][i],
+                            openBraTuples[i]);
+            buildBoolMatrix(*TermToMatrix[TermKind::CloseBracket][i],
+                            closeBraTuples[i]);
         }
 
         if (pag_ != nullptr && callMaxFunInd > 0)
@@ -556,8 +582,11 @@ public:
                                : -1;
             std::unordered_set<int> globalLAGraphNodes;
 
-            for (const auto& [svfNodeId, laNodeId] : SVFToLAGraphNodes)
+            for (int laNodeId = 0;
+                 laNodeId < static_cast<int>(LAGraphToSVFNodes.size());
+                 ++laNodeId)
             {
+                NodeID svfNodeId = LAGraphToSVFNodes[laNodeId];
                 if (!pag_->hasGNode(svfNodeId))
                     continue;
 
@@ -594,11 +623,12 @@ public:
                         {
                             if (outEdge->getEdgeKindWithMask() == addrKind)
                             {
-                                auto it =
-                                    SVFToLAGraphNodes.find(outEdge->getDstID());
-                                if (it != SVFToLAGraphNodes.end())
+                                NodeID dstSvfId = outEdge->getDstID();
+                                if (dstSvfId < SVFToLAGraphNodes.size() &&
+                                    SVFToLAGraphNodes[dstSvfId] != -1)
                                 {
-                                    globalLAGraphNodes.insert(it->second);
+                                    globalLAGraphNodes.insert(
+                                        SVFToLAGraphNodes[dstSvfId]);
                                 }
                             }
                         }
@@ -620,8 +650,11 @@ public:
 
                 const GrB_Index diagCount =
                     static_cast<GrB_Index>(diagIndices.size());
-                auto diagVals = std::make_unique<bool[]>(diagCount);
-                std::fill_n(diagVals.get(), diagCount, true);
+                if (diagCount > maxTupleCount)
+                {
+                    trueVals = std::make_unique<bool[]>(diagCount);
+                    std::fill_n(trueVals.get(), diagCount, true);
+                }
 
                 GrB_Matrix globalDiagHolder = nullptr;
                 GrBMatrixOwner globalDiag{&globalDiagHolder, GrB_Matrix_free};
@@ -630,7 +663,7 @@ public:
                             "GrB_Matrix_new");
                 checkResult(
                     GrB_Matrix_build_BOOL(*globalDiag, diagIndices.data(),
-                                          diagIndices.data(), diagVals.get(),
+                                          diagIndices.data(), trueVals.get(),
                                           diagCount, GrB_LOR),
                     "GrB_Matrix_build_BOOL");
 
@@ -1204,8 +1237,8 @@ private:
         std::unique_ptr<GrB_Matrix, GrB_Info (*)(GrB_Matrix* mat)>;
     using GrBMatrixArray = std::vector<GrBMatrixOwner>;
 
-    std::unordered_map<int, int> LAGraphToSVFNodes;
-    std::unordered_map<int, int> SVFToLAGraphNodes;
+    std::vector<NodeID> LAGraphToSVFNodes;
+    std::vector<int> SVFToLAGraphNodes;
 
     GrB_Matrix NormalMatrixHolder = nullptr;
     GrB_Matrix OutputHolder = nullptr;
