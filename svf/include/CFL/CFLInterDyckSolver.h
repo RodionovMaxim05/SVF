@@ -612,37 +612,65 @@ public:
                 }
             }
 
-            // Hang loops OpenParenthesis[i](u, u) and CloseParenthesis[i](u,u)
-            // for all i in [0, callMaxFunInd)
-            for (unsigned i = 0; i < callMaxFunInd; ++i)
+            if (!globalLAGraphNodes.empty())
             {
-                GrB_Matrix* openParMat =
-                    TermToMatrix[TermKind::OpenParenthesis][i].get();
-                GrB_Matrix* closeParMat =
-                    TermToMatrix[TermKind::CloseParenthesis][i].get();
+                std::vector<GrB_Index> diagIndices(globalLAGraphNodes.begin(),
+                                                   globalLAGraphNodes.end());
+                std::sort(diagIndices.begin(), diagIndices.end());
 
-                for (int u : globalLAGraphNodes)
+                const GrB_Index diagCount =
+                    static_cast<GrB_Index>(diagIndices.size());
+                auto diagVals = std::make_unique<bool[]>(diagCount);
+                std::fill_n(diagVals.get(), diagCount, true);
+
+                GrB_Matrix globalDiagHolder = nullptr;
+                GrBMatrixOwner globalDiag{&globalDiagHolder, GrB_Matrix_free};
+                checkResult(GrB_Matrix_new(globalDiag.get(), GrB_BOOL, nodeNum,
+                                           nodeNum),
+                            "GrB_Matrix_new");
+                checkResult(
+                    GrB_Matrix_build_BOOL(*globalDiag, diagIndices.data(),
+                                          diagIndices.data(), diagVals.get(),
+                                          diagCount, GrB_LOR),
+                    "GrB_Matrix_build_BOOL");
+
+                auto addGlobalDiag = [&](GrB_Matrix* targetMat) {
+                    GrB_Index nvals = 0;
+                    checkResult(GrB_Matrix_nvals(&nvals, *targetMat),
+                                "GrB_Matrix_nvals");
+                    if (nvals == 0)
+                    {
+                        checkResult(GrB_Matrix_free(targetMat),
+                                    "GrB_Matrix_free");
+                        checkResult(GrB_Matrix_dup(targetMat, *globalDiag),
+                                    "GrB_Matrix_dup");
+                    }
+                    else
+                    {
+                        checkResult(GrB_Matrix_eWiseAdd_BinaryOp(
+                                        *targetMat, nullptr, nullptr, GrB_LOR,
+                                        *targetMat, *globalDiag, nullptr),
+                                    "GrB_Matrix_eWiseAdd_BinaryOp");
+                    }
+                };
+
+                // Hang loops OpenParenthesis[i](u, u) and
+                // CloseParenthesis[i](u, u) for all i in [0, callMaxFunInd)
+                for (unsigned i = 0; i < callMaxFunInd; ++i)
                 {
-                    checkResult(
-                        GrB_Matrix_setElement_BOOL(*openParMat, true, u, u),
-                        "GrB_Matrix_setElement_BOOL");
-                    checkResult(
-                        GrB_Matrix_setElement_BOOL(*closeParMat, true, u, u),
-                        "GrB_Matrix_setElement_BOOL");
+                    addGlobalDiag(
+                        TermToMatrix[TermKind::OpenParenthesis][i].get());
+                    addGlobalDiag(
+                        TermToMatrix[TermKind::CloseParenthesis][i].get());
                 }
-            }
 
-            if (custom)
-            {
-                for (int u : globalLAGraphNodes)
+                if (custom)
                 {
                     for (IdrAliasTerm slot :
                          {IDR_ALIAS_CALL, IDR_ALIAS_CALL_BAR, IDR_ALIAS_RET,
                           IDR_ALIAS_RET_BAR})
                     {
-                        checkResult(GrB_Matrix_setElement_BOOL(
-                                        *plainMatrices[slot], true, u, u),
-                                    "GrB_Matrix_setElement_BOOL");
+                        addGlobalDiag(plainMatrices[slot].get());
                     }
                 }
             }
