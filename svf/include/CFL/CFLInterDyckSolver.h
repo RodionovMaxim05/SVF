@@ -12,6 +12,7 @@
 #include "cfl_idr.h"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <memory>
 #include <string>
@@ -21,6 +22,8 @@
 
 namespace SVF
 {
+
+inline decltype(IDR_ALIAS) idrMethod = IDR_ALIAS;
 
 class CFLInterDyckSolver : public CFLSolver
 {
@@ -171,6 +174,10 @@ public:
         callMaxFunInd = std::max<size_t>(callMaxFunInd, nextCallContextId_);
         if (useCustomGrammar() && callMaxFunInd == 0 && hasAnyParTerminal())
             callMaxFunInd = 1;
+
+        rawGepMaxInd_ = gepMaxInd;
+        if (shouldDoubleGepBrackets())
+            gepMaxInd *= 2;
     }
 
     /// Return an existing call context attribute for an indirect callsite, or
@@ -454,8 +461,8 @@ public:
                 isGepEdge &&
                 ((custom && isBraIndexedInGrammar())
                      ? (!braAttrToIdx_.count(attribute))
-                     : (!custom &&
-                        (attribute == 0 || unsigned(attribute) >= gepMaxInd)));
+                     : (!custom && (attribute == 0 ||
+                                    unsigned(attribute) >= rawGepMaxInd_)));
 
             if ((!isOpenPar && !isClosePar && !isGepEdge) || gepIsUnindexed)
             {
@@ -520,8 +527,19 @@ public:
                                  : 0;
                 }
 
-                openBraTuples[braIdx].add(srcId, dstId);
-                closeBraTuples[braIdx].add(dstId, srcId);
+                if (shouldDoubleGepBrackets())
+                {
+                    openBraTuples[braIdx].add(srcId, dstId);
+                    closeBraTuples[braIdx].add(dstId, srcId);
+
+                    openBraTuples[rawGepMaxInd_ + braIdx].add(dstId, srcId);
+                    closeBraTuples[rawGepMaxInd_ + braIdx].add(srcId, dstId);
+                }
+                else
+                {
+                    openBraTuples[braIdx].add(srcId, dstId);
+                    closeBraTuples[braIdx].add(dstId, srcId);
+                }
             }
             else
             {
@@ -763,7 +781,7 @@ public:
             input.plain = nullptr;
         }
 
-        checkResult(idr_get_over_approx_custom(Output.get(), &input, IDR_ALIAS,
+        checkResult(idr_get_over_approx_custom(Output.get(), &input, idrMethod,
                                                customGrammarPtr, nullptr, false,
                                                false),
                     "idr_get_over_approx_custom");
@@ -784,6 +802,46 @@ private:
     static bool useCustomGrammar()
     {
         return Options::Customized();
+    }
+
+    static bool shouldDoubleGepBrackets()
+    {
+        return idrMethod != IDR_ALIAS && idrMethod != IDR_ALIAS_PARITY &&
+               idrMethod != IDR_ALIAS_PARITY2;
+    }
+
+    std::unordered_map<int, int> findGepWrappers() const
+    {
+        std::unordered_map<int, int> wrappers;
+        if (!hasAnyBraTerminal())
+            return wrappers;
+
+        std::unordered_map<int, std::vector<int>> singleRhsByLhs;
+        std::unordered_set<int> nonUnitLhs;
+        nonUnitLhs.insert(grammar->getStartKind());
+
+        for (const auto& prod : grammar->getEpsilonProds())
+            nonUnitLhs.insert(grammar->getLHSSymbol(prod).kind);
+        for (const auto& [firstRhs, prods] : grammar->getFirstRHSToProds())
+            for (const auto& prod : prods)
+                nonUnitLhs.insert(prod[0].kind);
+        for (const auto& [rhs, prods] : grammar->getSingleRHSToProds())
+            for (const auto& prod : prods)
+                singleRhsByLhs[prod[0].kind].push_back(prod[1].kind);
+
+        for (const auto& [lhs, rhsList] : singleRhsByLhs)
+        {
+            if (nonUnitLhs.count(lhs) || rhsList.empty())
+                continue;
+            int first = rhsList.front();
+            if ((first == gepKind_ || first == gepBarKind_) &&
+                std::all_of(rhsList.begin(), rhsList.end(),
+                            [&](int k) { return k == first; }))
+            {
+                wrappers[lhs] = first;
+            }
+        }
+        return wrappers;
     }
 
     [[noreturn]] void rejectGrammar(const std::string& reason,
@@ -971,6 +1029,11 @@ private:
     {
         OwnedIdrGrammar out;
 
+        const bool doubleBra = shouldDoubleGepBrackets();
+        const int32_t rawBraCount = static_cast<int32_t>(rawGepMaxInd_);
+        const std::unordered_map<int, int> gepWrappers =
+            doubleBra ? findGepWrappers() : std::unordered_map<int, int>{};
+
         // 1. Assign nonterminal IDs: [0 .. nonterms_count - 1]
         //    Start symbol MUST be 0.
         std::unordered_map<int, int32_t> nonTermBaseId;
@@ -980,6 +1043,15 @@ private:
         auto registerNonTerm = [&](int kind) {
             if (nonTermBaseId.count(kind))
                 return;
+
+            if (gepWrappers.count(kind))
+            {
+                nonTermBaseId[kind] = nextNonTermId;
+                nonTermGroupSize[kind] = static_cast<uint32_t>(rawBraCount);
+                nextNonTermId += 2 * rawBraCount;
+                return;
+            }
+
             uint32_t count = 1;
             auto attrIt = symbolAttributes_.find(kind);
             if (attrIt != symbolAttributes_.end() && !attrIt->second.empty())
@@ -1051,6 +1123,16 @@ private:
                 }
             };
 
+            if (doubleBra && gepWrappers.count(svfKind))
+            {
+                if (rawBraCount > 1)
+                    applyGroup(static_cast<uint32_t>(rawBraCount));
+                int32_t base = nonTermBaseId.at(svfKind);
+                return (indexBit == LAGraph_EWNCF_INDEX_PROD_B)
+                           ? (base + rawBraCount)
+                           : base;
+            }
+
             if (nonTermBaseId.count(svfKind))
             {
                 applyGroup(nonTermGroupSize.at(svfKind));
@@ -1079,17 +1161,29 @@ private:
 
             if (gepKind_ != -1 && svfKind == gepKind_)
             {
+                if (doubleBra)
+                {
+                    rejectGrammar(
+                        "gep terminal must only appear in dedicated "
+                        "unit wrapper productions when doubling brackets",
+                        GrammarBase::Symbol(svfKind));
+                }
                 if (braIndexed)
-                    applyGroup(
-                        static_cast<uint32_t>(getDeclaredBraAttrs().size()));
+                    applyGroup(static_cast<uint32_t>(gepMaxInd));
                 return openBraBase;
             }
 
             if (gepBarKind_ != -1 && svfKind == gepBarKind_)
             {
+                if (doubleBra)
+                {
+                    rejectGrammar(
+                        "gepbar terminal must only appear in dedicated "
+                        "unit wrapper productions when doubling brackets",
+                        GrammarBase::Symbol(svfKind));
+                }
                 if (braIndexed)
-                    applyGroup(
-                        static_cast<uint32_t>(getDeclaredBraAttrs().size()));
+                    applyGroup(static_cast<uint32_t>(gepMaxInd));
                 return closeBraBase;
             }
 
@@ -1154,12 +1248,42 @@ private:
         {
             for (const auto& prod : prods)
             {
+                int lhsKind = prod[0].kind;
+                int rhsKind = prod[1].kind;
+
+                if (doubleBra && gepWrappers.count(lhsKind))
+                {
+                    int32_t base = nonTermBaseId.at(lhsKind);
+                    uint32_t idxCount = (rawBraCount > 1)
+                                            ? static_cast<uint32_t>(rawBraCount)
+                                            : 0;
+                    uint8_t idxMask = (rawBraCount > 1)
+                                          ? (LAGraph_EWNCF_INDEX_NONTERM |
+                                             LAGraph_EWNCF_INDEX_PROD_A)
+                                          : 0;
+                    int32_t leftTerm = (rhsKind == gepKind_)
+                                           ? openBraBase
+                                           : (openBraBase + rawBraCount);
+                    int32_t rightTerm = (rhsKind == gepKind_)
+                                            ? (closeBraBase + rawBraCount)
+                                            : closeBraBase;
+                    addRule(base, leftTerm, -1, idxCount, idxMask);
+                    addRule(base + rawBraCount, rightTerm, -1, idxCount,
+                            idxMask);
+                    continue;
+                }
+
+                if (doubleBra && gepWrappers.count(rhsKind))
+                {
+                    rejectGrammar("unit chain rule referencing a gep wrapper "
+                                  "is not supported when doubling brackets",
+                                  prod[1]);
+                }
+
                 uint32_t idxCount = 0;
                 uint8_t idxMask = 0;
-                int32_t lhs =
-                    resolveSymbol(prod[0].kind, LAGraph_EWNCF_INDEX_NONTERM,
-                                  idxCount, idxMask);
-                int rhsKind = prod[1].kind;
+                int32_t lhs = resolveSymbol(
+                    lhsKind, LAGraph_EWNCF_INDEX_NONTERM, idxCount, idxMask);
 
                 if (rhsKind == epsilonKind_)
                 {
@@ -1226,6 +1350,7 @@ private:
     int gepBarKind_;
     int epsilonKind_ = -1;
     size_t callMaxFunInd = 0;
+    size_t rawGepMaxInd_ = 0;
     size_t gepMaxInd = 0;
     size_t nextCallContextId_ = 0;
     std::unordered_map<const CallICFGNode*, CFGrammar::Attribute>
